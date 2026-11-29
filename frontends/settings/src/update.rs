@@ -6,6 +6,7 @@
 use semver::Version;
 use serde::Deserialize;
 use std::time::Duration;
+use trafficview_core::i18n::{tr, trf, Language};
 
 /// 从 `trafficview_1.3.0-1_amd64.deb` 解析上游版本与架构；不是本项目的 deb 时返回 `None`。
 pub fn parse_asset_name(name: &str) -> Option<(Version, String)> {
@@ -194,6 +195,36 @@ fn fetch_latest(url: &str, arch: &str) -> Result<ReleaseInfo, CheckError> {
     parse_latest_release(&body, arch)
 }
 
+/// 「没有适用于当前架构的安装包」附注；不适用时返回空串。
+pub fn asset_note(outcome: &UpdateOutcome, lang: Language) -> String {
+    match outcome {
+        UpdateOutcome::Available { release, arch } if release.asset.is_none() => {
+            trf(lang, "settings.update.no_package", &[("arch", arch)])
+        }
+        _ => String::new(),
+    }
+}
+
+/// 状态行文案；界面层只负责把返回值放进标签。
+pub fn describe(outcome: &UpdateOutcome, lang: Language) -> String {
+    match outcome {
+        UpdateOutcome::UpToDate { version } => trf(lang, "settings.update.up_to_date", &[("version", &version.to_string())]),
+        UpdateOutcome::Available { release, .. } => trf(
+            lang,
+            "settings.update.available",
+            &[("version", &release.version.to_string()), ("date", publish_date(&release.published_at))],
+        ),
+        UpdateOutcome::Failed(CheckError::Network(_)) => tr(lang, "settings.update.error_network").to_owned(),
+        UpdateOutcome::Failed(CheckError::RateLimited) => tr(lang, "settings.update.error_rate_limited").to_owned(),
+        UpdateOutcome::Failed(CheckError::HttpStatus(code)) => {
+            trf(lang, "settings.update.error_status", &[("code", &code.to_string())])
+        }
+        UpdateOutcome::Failed(CheckError::Malformed(_)) => {
+            tr(lang, "settings.update.error_malformed").to_owned()
+        }
+    }
+}
+
 const PACKAGE: &str = "trafficview";
 
 /// 解析 `dpkg-query --show --showformat='${Status}\t${Version}'` 的输出。
@@ -379,6 +410,35 @@ mod tests {
         // 已卸载仅剩配置（rc）的包不算已安装。
         assert_eq!(installed_version_from_query("deinstall ok config-files\t1.2.0-1"), None);
         assert_eq!(installed_version_from_query(""), None);
+    }
+
+    #[test]
+    fn status_texts_cover_every_outcome_in_both_languages() {
+        use trafficview_core::i18n::Language;
+        let release = parse_latest_release(FIXTURE, "amd64").unwrap();
+        let cases = [
+            (UpdateOutcome::UpToDate { version: v("1.3.0") }, Language::Zh, "已是最新版本 1.3.0。"),
+            (UpdateOutcome::UpToDate { version: v("1.3.0") }, Language::En, "You are on the latest version 1.3.0."),
+            (evaluate(release.clone(), &v("1.2.0"), "amd64"), Language::Zh, "发现新版本 1.3.0，发布于 2026-11-29。"),
+            (UpdateOutcome::Failed(CheckError::RateLimited), Language::En, "Too many requests. Please try again later."),
+            (UpdateOutcome::Failed(CheckError::HttpStatus(503)), Language::Zh, "无法读取版本信息（HTTP 503）。"),
+            (UpdateOutcome::Failed(CheckError::Network("boom".into())), Language::En, "Cannot reach GitHub. Check your network connection."),
+            (UpdateOutcome::Failed(CheckError::Malformed("json")), Language::Zh, "GitHub 返回的内容无法识别。"),
+        ];
+        for (outcome, lang, expected) in cases {
+            assert_eq!(describe(&outcome, lang), expected, "{lang:?}");
+        }
+    }
+
+    #[test]
+    fn missing_arch_note_only_appears_without_matching_asset() {
+        use trafficview_core::i18n::Language;
+        let release = parse_latest_release(FIXTURE, "arm64").unwrap();
+        let outcome = evaluate(release, &v("1.2.0"), "arm64");
+        assert_eq!(asset_note(&outcome, Language::Zh), "此版本没有适用于 arm64 的安装包。");
+        let release = parse_latest_release(FIXTURE, "amd64").unwrap();
+        let outcome = evaluate(release, &v("1.2.0"), "amd64");
+        assert_eq!(asset_note(&outcome, Language::Zh), "");
     }
 
     mod http {

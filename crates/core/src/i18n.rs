@@ -223,6 +223,18 @@ pub const ZH: &[(&str, &str)] = &[
     ("settings.about.features", "Linux 桌面实时流量与系统负载监控。悬浮窗显示上下行速率、CPU、内存、GPU 及温度；支持托盘控制、SQLite 历史统计、阈值告警与 waybar 等多前端输出。所有数据由守护进程采集并经 D-Bus 分发。"),
     ("settings.about.group_links", "项目链接"),
     ("settings.about.github", "GitHub 项目主页"),
+    ("settings.update.group", "软件更新"),
+    ("settings.update.idle", "尚未检查是否有新版本。"),
+    ("settings.update.checking", "正在检查…"),
+    ("settings.update.up_to_date", "已是最新版本 {version}。"),
+    ("settings.update.available", "发现新版本 {version}，发布于 {date}。"),
+    ("settings.update.no_package", "此版本没有适用于 {arch} 的安装包。"),
+    ("settings.update.check", "检查更新"),
+    ("settings.update.download", "前往下载"),
+    ("settings.update.error_network", "无法连接到 GitHub，请检查网络。"),
+    ("settings.update.error_rate_limited", "请求过于频繁，请稍后再试。"),
+    ("settings.update.error_status", "无法读取版本信息（HTTP {code}）。"),
+    ("settings.update.error_malformed", "GitHub 返回的内容无法识别。"),
     ("settings.language_reopen_hint", "语言已保存，重新打开设置界面后生效"),
 ];
 
@@ -387,6 +399,18 @@ pub const EN: &[(&str, &str)] = &[
     ("settings.about.features", "Real-time network traffic and system load monitoring for the Linux desktop. The overlay shows upload/download rates, CPU, memory, GPU, and temperatures; supports tray controls, SQLite history statistics, threshold alerts, and output to multiple frontends such as waybar. All data is collected by the daemon and distributed over D-Bus."),
     ("settings.about.group_links", "Project links"),
     ("settings.about.github", "GitHub project page"),
+    ("settings.update.group", "Software updates"),
+    ("settings.update.idle", "Updates have not been checked yet."),
+    ("settings.update.checking", "Checking…"),
+    ("settings.update.up_to_date", "You are on the latest version {version}."),
+    ("settings.update.available", "Version {version} is available, released on {date}."),
+    ("settings.update.no_package", "This release has no package for {arch}."),
+    ("settings.update.check", "Check for updates"),
+    ("settings.update.download", "Go to download"),
+    ("settings.update.error_network", "Cannot reach GitHub. Check your network connection."),
+    ("settings.update.error_rate_limited", "Too many requests. Please try again later."),
+    ("settings.update.error_status", "Cannot read release information (HTTP {code})."),
+    ("settings.update.error_malformed", "GitHub returned an unreadable response."),
     ("settings.language_reopen_hint", "Language saved; reopen the settings window to apply"),
 ];
 
@@ -448,6 +472,6 @@ mod tests {
 
     #[test]
     fn translation_table_is_complete() {
-        assert_eq!(ZH.len(), 161, "文案表应包含全部 161 条 GUI 文本");
+        assert_eq!(ZH.len(), 173, "文案表应包含全部 173 条 GUI 文本");
     }
 }
