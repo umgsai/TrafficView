@@ -93,13 +93,8 @@ pub fn parse_latest_release(body: &str, arch: &str) -> Result<ReleaseInfo, Check
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateOutcome {
-    UpToDate {
-        version: Version,
-    },
-    Available {
-        release: ReleaseInfo,
-        arch: String,
-    },
+    UpToDate { version: Version },
+    Available { release: ReleaseInfo, arch: String },
     Failed(CheckError),
 }
 
@@ -141,37 +136,51 @@ pub fn api_base_url_from(override_value: Option<&str>) -> String {
 }
 
 /// 检查流程的可注入核心；`base` 形如 `https://api.github.com/repos/umgsai/TrafficView`。
+/// 跟随系统代理环境变量（`http_proxy`/`https_proxy`/`no_proxy`）。
 pub fn check_with(base: &str, arch: &str, local: &Version) -> UpdateOutcome {
-    match fetch_latest(&api_base_url_from(Some(base)), arch) {
+    check(base, arch, local, true)
+}
+
+/// 仅供测试：直连而不经过系统代理，让本地假服务器不依赖开发机的代理配置。
+#[cfg(test)]
+fn check_direct(base: &str, arch: &str, local: &Version) -> UpdateOutcome {
+    check(base, arch, local, false)
+}
+
+fn check(base: &str, arch: &str, local: &Version, env_proxy: bool) -> UpdateOutcome {
+    match fetch_latest(&api_base_url_from(Some(base)), arch, env_proxy) {
         Ok(release) => evaluate(release, local, arch),
         Err(error) => UpdateOutcome::Failed(error),
     }
 }
 
 /// 用户点击「检查更新」时在独立线程调用：读取本机架构与已安装版本，再联网检查。
+/// API 地址可被 `ENV_API_BASE` 覆盖（仅供测试），空白或未设置时用 `DEFAULT_API_BASE`。
 pub fn check_now() -> UpdateOutcome {
     let arch = architecture().unwrap_or_else(|| "unknown".to_owned());
     let local = installed_version().unwrap_or_else(|| {
         Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or(Version::new(0, 0, 0))
     });
-    let url = api_base_url_from(std::env::var(ENV_API_BASE).ok().as_deref());
-    match fetch_latest(&url, &arch) {
-        Ok(release) => evaluate(release, &local, &arch),
-        Err(error) => UpdateOutcome::Failed(error),
-    }
+    let base = std::env::var(ENV_API_BASE).unwrap_or_else(|_| DEFAULT_API_BASE.to_owned());
+    check_with(&base, &arch, &local)
 }
 
-fn fetch_latest(url: &str, arch: &str) -> Result<ReleaseInfo, CheckError> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+fn fetch_latest(url: &str, arch: &str, env_proxy: bool) -> Result<ReleaseInfo, CheckError> {
+    let mut builder = ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
         // 4xx/5xx 不转成 Err，才能读到限流响应头并区分 403 的两种含义。
-        .http_status_as_error(false)
-        .build()
-        .into();
+        .http_status_as_error(false);
+    if !env_proxy {
+        builder = builder.proxy(None);
+    }
+    let agent: ureq::Agent = builder.build().into();
     let mut response = agent
         .get(url)
         .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", concat!("trafficview-settings/", env!("CARGO_PKG_VERSION")))
+        .header(
+            "User-Agent",
+            concat!("trafficview-settings/", env!("CARGO_PKG_VERSION")),
+        )
         .call()
         .map_err(|error| CheckError::Network(error.to_string()))?;
     let status = response.status().as_u16();
@@ -208,17 +217,30 @@ pub fn asset_note(outcome: &UpdateOutcome, lang: Language) -> String {
 /// 状态行文案；界面层只负责把返回值放进标签。
 pub fn describe(outcome: &UpdateOutcome, lang: Language) -> String {
     match outcome {
-        UpdateOutcome::UpToDate { version } => trf(lang, "settings.update.up_to_date", &[("version", &version.to_string())]),
+        UpdateOutcome::UpToDate { version } => trf(
+            lang,
+            "settings.update.up_to_date",
+            &[("version", &version.to_string())],
+        ),
         UpdateOutcome::Available { release, .. } => trf(
             lang,
             "settings.update.available",
-            &[("version", &release.version.to_string()), ("date", publish_date(&release.published_at))],
+            &[
+                ("version", &release.version.to_string()),
+                ("date", publish_date(&release.published_at)),
+            ],
         ),
-        UpdateOutcome::Failed(CheckError::Network(_)) => tr(lang, "settings.update.error_network").to_owned(),
-        UpdateOutcome::Failed(CheckError::RateLimited) => tr(lang, "settings.update.error_rate_limited").to_owned(),
-        UpdateOutcome::Failed(CheckError::HttpStatus(code)) => {
-            trf(lang, "settings.update.error_status", &[("code", &code.to_string())])
+        UpdateOutcome::Failed(CheckError::Network(_)) => {
+            tr(lang, "settings.update.error_network").to_owned()
         }
+        UpdateOutcome::Failed(CheckError::RateLimited) => {
+            tr(lang, "settings.update.error_rate_limited").to_owned()
+        }
+        UpdateOutcome::Failed(CheckError::HttpStatus(code)) => trf(
+            lang,
+            "settings.update.error_status",
+            &[("code", &code.to_string())],
+        ),
         UpdateOutcome::Failed(CheckError::Malformed(_)) => {
             tr(lang, "settings.update.error_malformed").to_owned()
         }
@@ -237,7 +259,10 @@ pub fn installed_version_from_query(output: &str) -> Option<Version> {
 
 /// 运行 dpkg 系工具并返回去掉首尾空白的 stdout；命令不存在或退出码非 0 时为 `None`。
 fn dpkg_output(program: &str, args: &[&str]) -> Option<String> {
-    let output = std::process::Command::new(program).args(args).output().ok()?;
+    let output = std::process::Command::new(program)
+        .args(args)
+        .output()
+        .ok()?;
     output
         .status
         .success()
@@ -301,10 +326,7 @@ mod tests {
     #[test]
     fn deb_version_revision_is_not_a_prerelease() {
         // 不能把 `1.2.0-1` 当成 semver 预发布版 1.2.0-1。
-        assert_eq!(
-            upstream_version("1.2.0-1").unwrap().pre.as_str(),
-            ""
-        );
+        assert_eq!(upstream_version("1.2.0-1").unwrap().pre.as_str(), "");
     }
 
     #[test]
@@ -334,8 +356,14 @@ mod tests {
     fn release_keeps_asset_for_current_arch() {
         let release = parse_latest_release(FIXTURE, "amd64").unwrap();
         assert_eq!(release.version, v("1.3.0"));
-        assert_eq!(release.asset.as_deref(), Some("trafficview_1.3.0-1_amd64.deb"));
-        assert_eq!(release.html_url, "https://github.com/umgsai/TrafficView/releases/tag/v1.3.0");
+        assert_eq!(
+            release.asset.as_deref(),
+            Some("trafficview_1.3.0-1_amd64.deb")
+        );
+        assert_eq!(
+            release.html_url,
+            "https://github.com/umgsai/TrafficView/releases/tag/v1.3.0"
+        );
         assert_eq!(release.published_at, "2026-11-29T10:09:46Z");
     }
 
@@ -348,7 +376,9 @@ mod tests {
 
     #[test]
     fn release_version_comes_from_asset_not_tag() {
-        let body = FIXTURE.replace("\"v1.3.0\"", "\"1.3.0\"").replace("trafficview_1.3.0-1", "trafficview_1.4.0-1");
+        let body = FIXTURE
+            .replace("\"v1.3.0\"", "\"1.3.0\"")
+            .replace("trafficview_1.3.0-1", "trafficview_1.4.0-1");
         let release = parse_latest_release(&body, "amd64").unwrap();
         assert_eq!(release.version, v("1.4.0"));
         assert_eq!(release.tag, "1.3.0");
@@ -364,20 +394,31 @@ mod tests {
     #[test]
     fn release_without_deb_asset_is_malformed() {
         let body = r#"{"tag_name":"v9.0.0","html_url":"https://example.invalid","assets":[{"name":"SHA256SUMS"}]}"#;
-        assert_eq!(parse_latest_release(body, "amd64"), Err(CheckError::Malformed("no deb asset")));
+        assert_eq!(
+            parse_latest_release(body, "amd64"),
+            Err(CheckError::Malformed("no deb asset"))
+        );
     }
 
     #[test]
     fn release_without_html_url_is_malformed() {
-        assert_eq!(parse_latest_release("{}", "amd64"), Err(CheckError::Malformed("json")));
-        assert_eq!(parse_latest_release("not json", "amd64"), Err(CheckError::Malformed("json")));
+        assert_eq!(
+            parse_latest_release("{}", "amd64"),
+            Err(CheckError::Malformed("json"))
+        );
+        assert_eq!(
+            parse_latest_release("not json", "amd64"),
+            Err(CheckError::Malformed("json"))
+        );
     }
 
     #[test]
     fn newer_release_is_available() {
         let release = parse_latest_release(FIXTURE, "amd64").unwrap();
         let outcome = evaluate(release, &v("1.2.0"), "amd64");
-        assert!(matches!(outcome, UpdateOutcome::Available { release, .. } if release.version == v("1.3.0")));
+        assert!(
+            matches!(outcome, UpdateOutcome::Available { release, .. } if release.version == v("1.3.0"))
+        );
     }
 
     #[test]
@@ -393,7 +434,10 @@ mod tests {
     fn numeric_not_lexicographic_comparison() {
         let body = FIXTURE.replace("trafficview_1.3.0-1", "trafficview_1.10.0-1");
         let release = parse_latest_release(&body, "amd64").unwrap();
-        assert!(matches!(evaluate(release, &v("1.9.0"), "amd64"), UpdateOutcome::Available { .. }));
+        assert!(matches!(
+            evaluate(release, &v("1.9.0"), "amd64"),
+            UpdateOutcome::Available { .. }
+        ));
     }
 
     #[test]
@@ -406,9 +450,15 @@ mod tests {
 
     #[test]
     fn installed_version_requires_installed_status() {
-        assert_eq!(installed_version_from_query("install ok installed\t1.2.0-1\n"), Some(v("1.2.0")));
+        assert_eq!(
+            installed_version_from_query("install ok installed\t1.2.0-1\n"),
+            Some(v("1.2.0"))
+        );
         // 已卸载仅剩配置（rc）的包不算已安装。
-        assert_eq!(installed_version_from_query("deinstall ok config-files\t1.2.0-1"), None);
+        assert_eq!(
+            installed_version_from_query("deinstall ok config-files\t1.2.0-1"),
+            None
+        );
         assert_eq!(installed_version_from_query(""), None);
     }
 
@@ -417,13 +467,45 @@ mod tests {
         use trafficview_core::i18n::Language;
         let release = parse_latest_release(FIXTURE, "amd64").unwrap();
         let cases = [
-            (UpdateOutcome::UpToDate { version: v("1.3.0") }, Language::Zh, "已是最新版本 1.3.0。"),
-            (UpdateOutcome::UpToDate { version: v("1.3.0") }, Language::En, "You are on the latest version 1.3.0."),
-            (evaluate(release.clone(), &v("1.2.0"), "amd64"), Language::Zh, "发现新版本 1.3.0，发布于 2026-11-29。"),
-            (UpdateOutcome::Failed(CheckError::RateLimited), Language::En, "Too many requests. Please try again later."),
-            (UpdateOutcome::Failed(CheckError::HttpStatus(503)), Language::Zh, "无法读取版本信息（HTTP 503）。"),
-            (UpdateOutcome::Failed(CheckError::Network("boom".into())), Language::En, "Cannot reach GitHub. Check your network connection."),
-            (UpdateOutcome::Failed(CheckError::Malformed("json")), Language::Zh, "GitHub 返回的内容无法识别。"),
+            (
+                UpdateOutcome::UpToDate {
+                    version: v("1.3.0"),
+                },
+                Language::Zh,
+                "已是最新版本 1.3.0。",
+            ),
+            (
+                UpdateOutcome::UpToDate {
+                    version: v("1.3.0"),
+                },
+                Language::En,
+                "You are on the latest version 1.3.0.",
+            ),
+            (
+                evaluate(release.clone(), &v("1.2.0"), "amd64"),
+                Language::Zh,
+                "发现新版本 1.3.0，发布于 2026-11-29。",
+            ),
+            (
+                UpdateOutcome::Failed(CheckError::RateLimited),
+                Language::En,
+                "Too many requests. Please try again later.",
+            ),
+            (
+                UpdateOutcome::Failed(CheckError::HttpStatus(503)),
+                Language::Zh,
+                "无法读取版本信息（HTTP 503）。",
+            ),
+            (
+                UpdateOutcome::Failed(CheckError::Network("boom".into())),
+                Language::En,
+                "Cannot reach GitHub. Check your network connection.",
+            ),
+            (
+                UpdateOutcome::Failed(CheckError::Malformed("json")),
+                Language::Zh,
+                "GitHub 返回的内容无法识别。",
+            ),
         ];
         for (outcome, lang, expected) in cases {
             assert_eq!(describe(&outcome, lang), expected, "{lang:?}");
@@ -435,7 +517,10 @@ mod tests {
         use trafficview_core::i18n::Language;
         let release = parse_latest_release(FIXTURE, "arm64").unwrap();
         let outcome = evaluate(release, &v("1.2.0"), "arm64");
-        assert_eq!(asset_note(&outcome, Language::Zh), "此版本没有适用于 arm64 的安装包。");
+        assert_eq!(
+            asset_note(&outcome, Language::Zh),
+            "此版本没有适用于 arm64 的安装包。"
+        );
         let release = parse_latest_release(FIXTURE, "amd64").unwrap();
         let outcome = evaluate(release, &v("1.2.0"), "amd64");
         assert_eq!(asset_note(&outcome, Language::Zh), "");
@@ -460,7 +545,9 @@ mod tests {
                 body.len()
             ));
             std::thread::spawn(move || {
-                let Ok((mut stream, _)) = listener.accept() else { return };
+                let Ok((mut stream, _)) = listener.accept() else {
+                    return;
+                };
                 let mut request = [0u8; 4096];
                 let _ = stream.read(&mut request);
                 let _ = stream.write_all(head.as_bytes());
@@ -472,28 +559,49 @@ mod tests {
         #[test]
         fn check_reports_available_release() {
             let base = serve("200 OK", &[], FIXTURE.to_owned());
-            let outcome = check_with(&base, "amd64", &v("1.2.0"));
-            assert!(matches!(outcome, UpdateOutcome::Available { .. }), "{outcome:?}");
+            let outcome = check_direct(&base, "amd64", &v("1.2.0"));
+            assert!(
+                matches!(outcome, UpdateOutcome::Available { .. }),
+                "{outcome:?}"
+            );
         }
 
         #[test]
         fn check_reports_up_to_date() {
             let base = serve("200 OK", &[], FIXTURE.to_owned());
-            assert_eq!(check_with(&base, "amd64", &v("1.3.0")), UpdateOutcome::UpToDate { version: v("1.3.0") });
+            assert_eq!(
+                check_direct(&base, "amd64", &v("1.3.0")),
+                UpdateOutcome::UpToDate {
+                    version: v("1.3.0")
+                }
+            );
         }
 
         #[test]
         fn rate_limited_403_is_distinguished() {
-            let base = serve("403 Forbidden", &["X-RateLimit-Remaining: 0"], String::new());
-            assert_eq!(check_with(&base, "amd64", &v("1.3.0")), UpdateOutcome::Failed(CheckError::RateLimited));
+            let base = serve(
+                "403 Forbidden",
+                &["X-RateLimit-Remaining: 0"],
+                String::new(),
+            );
+            assert_eq!(
+                check_direct(&base, "amd64", &v("1.3.0")),
+                UpdateOutcome::Failed(CheckError::RateLimited)
+            );
         }
 
         #[test]
         fn other_http_errors_keep_status_code() {
             let base = serve("403 Forbidden", &[], String::new());
-            assert_eq!(check_with(&base, "amd64", &v("1.3.0")), UpdateOutcome::Failed(CheckError::HttpStatus(403)));
+            assert_eq!(
+                check_direct(&base, "amd64", &v("1.3.0")),
+                UpdateOutcome::Failed(CheckError::HttpStatus(403))
+            );
             let base = serve("404 Not Found", &[], String::new());
-            assert_eq!(check_with(&base, "amd64", &v("1.3.0")), UpdateOutcome::Failed(CheckError::HttpStatus(404)));
+            assert_eq!(
+                check_direct(&base, "amd64", &v("1.3.0")),
+                UpdateOutcome::Failed(CheckError::HttpStatus(404))
+            );
         }
 
         #[test]
@@ -503,14 +611,26 @@ mod tests {
                 let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
                 format!("http://{}", listener.local_addr().unwrap())
             };
-            assert!(matches!(check_with(&base, "amd64", &v("1.3.0")), UpdateOutcome::Failed(CheckError::Network(_))));
+            assert!(matches!(
+                check_direct(&base, "amd64", &v("1.3.0")),
+                UpdateOutcome::Failed(CheckError::Network(_))
+            ));
         }
 
         #[test]
         fn api_base_defaults_to_github_and_honors_override() {
-            assert_eq!(api_base_url_from(None), "https://api.github.com/repos/umgsai/TrafficView/releases/latest");
-            assert_eq!(api_base_url_from(Some("  ")), "https://api.github.com/repos/umgsai/TrafficView/releases/latest");
-            assert_eq!(api_base_url_from(Some("http://127.0.0.1:9/")), "http://127.0.0.1:9/releases/latest");
+            assert_eq!(
+                api_base_url_from(None),
+                "https://api.github.com/repos/umgsai/TrafficView/releases/latest"
+            );
+            assert_eq!(
+                api_base_url_from(Some("  ")),
+                "https://api.github.com/repos/umgsai/TrafficView/releases/latest"
+            );
+            assert_eq!(
+                api_base_url_from(Some("http://127.0.0.1:9/")),
+                "http://127.0.0.1:9/releases/latest"
+            );
         }
     }
 }

@@ -360,7 +360,7 @@ pub fn publish_date(published_at: &str) -> &str {
 ### 任务 4：HTTP 获取与假服务器
 
 - 文件：`frontends/settings/src/update.rs`
-- RED（`tests` 模块内新增辅助函数 `serve`，用本地 `TcpListener` 代替 GitHub，**不访问网络**）：
+- RED（`tests` 模块内新增 `mod http` 与辅助函数 `serve`，用本地 `TcpListener` 代替 GitHub，**不访问网络**；假服务器测试调用直连版 `check_direct`，因为 ureq 默认跟随 `http_proxy` 等环境变量，开发机若配了代理会让 `127.0.0.1` 的请求绕道代理）：
 
 ```rust
     use std::io::{Read, Write};
@@ -392,28 +392,28 @@ pub fn publish_date(published_at: &str) -> &str {
     #[test]
     fn check_reports_available_release() {
         let base = serve("200 OK", &[], FIXTURE.to_owned());
-        let outcome = check_with(&base, "amd64", &v("1.2.0"));
+        let outcome = check_direct(&base, "amd64", &v("1.2.0"));
         assert!(matches!(outcome, UpdateOutcome::Available { .. }));
     }
 
     #[test]
     fn check_reports_up_to_date() {
         let base = serve("200 OK", &[], FIXTURE.to_owned());
-        assert_eq!(check_with(&base, "amd64", &v("1.3.0")), UpdateOutcome::UpToDate { version: v("1.3.0") });
+        assert_eq!(check_direct(&base, "amd64", &v("1.3.0")), UpdateOutcome::UpToDate { version: v("1.3.0") });
     }
 
     #[test]
     fn rate_limited_403_is_distinguished() {
         let base = serve("403 Forbidden", &["X-RateLimit-Remaining: 0"], String::new());
-        assert_eq!(check_with(&base, "amd64", &v("1.3.0")), UpdateOutcome::Failed(CheckError::RateLimited));
+        assert_eq!(check_direct(&base, "amd64", &v("1.3.0")), UpdateOutcome::Failed(CheckError::RateLimited));
     }
 
     #[test]
     fn other_http_errors_keep_status_code() {
         let base = serve("403 Forbidden", &[], String::new());
-        assert_eq!(check_with(&base, "amd64", &v("1.3.0")), UpdateOutcome::Failed(CheckError::HttpStatus(403)));
+        assert_eq!(check_direct(&base, "amd64", &v("1.3.0")), UpdateOutcome::Failed(CheckError::HttpStatus(403)));
         let base = serve("404 Not Found", &[], String::new());
-        assert_eq!(check_with(&base, "amd64", &v("1.3.0")), UpdateOutcome::Failed(CheckError::HttpStatus(404)));
+        assert_eq!(check_direct(&base, "amd64", &v("1.3.0")), UpdateOutcome::Failed(CheckError::HttpStatus(404)));
     }
 
     #[test]
@@ -423,7 +423,7 @@ pub fn publish_date(published_at: &str) -> &str {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             format!("http://{}", listener.local_addr().unwrap())
         };
-        assert!(matches!(check_with(&base, "amd64", &v("1.3.0")), UpdateOutcome::Failed(CheckError::Network(_))));
+        assert!(matches!(check_direct(&base, "amd64", &v("1.3.0")), UpdateOutcome::Failed(CheckError::Network(_))));
     }
 
     #[test]
@@ -453,34 +453,45 @@ pub fn api_base_url_from(override_value: Option<&str>) -> String {
 }
 
 /// 检查流程的可注入核心；`base` 形如 `https://api.github.com/repos/umgsai/TrafficView`。
+/// 跟随系统代理环境变量（`http_proxy`/`https_proxy`/`no_proxy`）。
 pub fn check_with(base: &str, arch: &str, local: &Version) -> UpdateOutcome {
-    match fetch_latest(&api_base_url_from(Some(base)), arch) {
+    check(base, arch, local, true)
+}
+
+/// 仅供测试：直连而不经过系统代理，让本地假服务器不依赖开发机的代理配置。
+#[cfg(test)]
+fn check_direct(base: &str, arch: &str, local: &Version) -> UpdateOutcome {
+    check(base, arch, local, false)
+}
+
+fn check(base: &str, arch: &str, local: &Version, env_proxy: bool) -> UpdateOutcome {
+    match fetch_latest(&api_base_url_from(Some(base)), arch, env_proxy) {
         Ok(release) => evaluate(release, local, arch),
         Err(error) => UpdateOutcome::Failed(error),
     }
 }
 
 /// 用户点击「检查更新」时在独立线程调用：读取本机架构与已安装版本，再联网检查。
+/// API 地址可被 `ENV_API_BASE` 覆盖（仅供测试），空白或未设置时用 `DEFAULT_API_BASE`。
 pub fn check_now() -> UpdateOutcome {
     let arch = architecture().unwrap_or_else(|| "unknown".to_owned());
     let local = installed_version().unwrap_or_else(|| {
         Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or(Version::new(0, 0, 0))
     });
-    let url = api_base_url_from(std::env::var(ENV_API_BASE).ok().as_deref());
-    match fetch_latest(&url, &arch) {
-        Ok(release) => evaluate(release, &local, &arch),
-        Err(error) => UpdateOutcome::Failed(error),
-    }
+    let base = std::env::var(ENV_API_BASE).unwrap_or_else(|_| DEFAULT_API_BASE.to_owned());
+    check_with(&base, &arch, &local)
 }
 
-fn fetch_latest(url: &str, arch: &str) -> Result<ReleaseInfo, CheckError> {
-    let config: ureq::Agent = ureq::Agent::config_builder()
+fn fetch_latest(url: &str, arch: &str, env_proxy: bool) -> Result<ReleaseInfo, CheckError> {
+    let mut builder = ureq::Agent::config_builder()
         .timeout_global(Some(TIMEOUT))
         // 4xx/5xx 不转成 Err，才能读到限流响应头并区分 403 的两种含义。
-        .http_status_as_error(false)
-        .build()
-        .into();
-    let mut response = config
+        .http_status_as_error(false);
+    if !env_proxy {
+        builder = builder.proxy(None);
+    }
+    let agent: ureq::Agent = builder.build().into();
+    let mut response = agent
         .get(url)
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", concat!("trafficview-settings/", env!("CARGO_PKG_VERSION")))

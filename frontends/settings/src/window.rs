@@ -26,6 +26,7 @@ use crate::summary::{
     bar_fraction, calendar_month, fill_days, month_first, month_last, month_weeks, parse_date,
     shift_month, DayCell, SummaryScope, WeekBucket,
 };
+use crate::update::{self, UpdateOutcome};
 
 const SAMPLE_MIN: f64 = 500.0;
 const SAMPLE_MAX: f64 = 30_000.0;
@@ -220,6 +221,14 @@ struct AppState {
     collector_box: gtk::ListBox,
 
     editable: Vec<gtk::Widget>,
+
+    // About / 软件更新
+    update_check: gtk::Button,
+    update_spinner: gtk::Spinner,
+    update_status: gtk::Label,
+    update_download: gtk::LinkButton,
+    update_notes: gtk::Label,
+    update_tx: async_channel::Sender<UpdateOutcome>,
 }
 
 impl AppState {
@@ -228,6 +237,40 @@ impl AppState {
             return;
         }
         self.dirty.set(true);
+    }
+
+    fn start_update_check(&self) {
+        self.update_spinner.start();
+        self.update_check.set_sensitive(false);
+        self.update_status
+            .set_text(tr(self.lang, "settings.update.checking"));
+        let tx = self.update_tx.clone();
+        std::thread::Builder::new()
+            .name("trafficview-settings-update".into())
+            .spawn(move || {
+                let _ = tx.send_blocking(update::check_now());
+            })
+            .expect("spawn update check thread");
+    }
+
+    fn handle_update(&self, outcome: UpdateOutcome) {
+        self.update_spinner.stop();
+        self.update_check.set_sensitive(true);
+        let mut status = update::describe(&outcome, self.lang);
+        let note = update::asset_note(&outcome, self.lang);
+        if !note.is_empty() {
+            status = format!("{status} {note}");
+        }
+        self.update_status.set_text(&status);
+        if let UpdateOutcome::Available { release, .. } = &outcome {
+            self.update_download.set_uri(&release.html_url);
+            self.update_download.set_visible(true);
+            self.update_notes.set_text(&release.notes);
+            self.update_notes.set_visible(!release.notes.is_empty());
+        } else {
+            self.update_download.set_visible(false);
+            self.update_notes.set_visible(false);
+        }
     }
 
     fn handle_event(&self, event: ClientEvent) {
@@ -1478,6 +1521,38 @@ fn on_activate(app: &adw::Application) {
     g_identity.add(&identity);
     about.add(&g_identity);
 
+    // ---- 软件更新：手动检查 GitHub Releases；只跳转发布页，不下载安装 ----
+    let g_update = adw::PreferencesGroup::new();
+    g_update.set_title(tr(lang, "settings.update.group"));
+    let update_status = gtk::Label::new(Some(tr(lang, "settings.update.idle")));
+    update_status.set_wrap(true);
+    update_status.set_hexpand(true);
+    update_status.set_xalign(0.0);
+    let update_spinner = gtk::Spinner::new();
+    let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    status_row.append(&update_spinner);
+    status_row.append(&update_status);
+    let update_check = gtk::Button::with_label(tr(lang, "settings.update.check"));
+    let update_download = gtk::LinkButton::with_label("", tr(lang, "settings.update.download"));
+    update_download.set_valign(gtk::Align::Center);
+    update_download.set_visible(false);
+    let action_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    action_row.append(&update_check);
+    action_row.append(&update_download);
+    let update_notes = gtk::Label::new(None);
+    update_notes.set_wrap(true);
+    update_notes.set_xalign(0.0);
+    update_notes.set_selectable(true);
+    update_notes.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    update_notes.set_lines(16);
+    update_notes.set_visible(false);
+    let update_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    update_box.append(&status_row);
+    update_box.append(&action_row);
+    update_box.append(&update_notes);
+    g_update.add(&update_box);
+    about.add(&g_update);
+
     let g_features = adw::PreferencesGroup::new();
     g_features.set_title(tr(lang, "settings.about.group_features"));
     let features = gtk::Label::new(Some(tr(lang, "settings.about.features")));
@@ -1530,6 +1605,7 @@ fn on_activate(app: &adw::Application) {
     let (event_tx, event_rx) = async_channel::unbounded::<ClientEvent>();
     let client = DaemonClient::start(event_tx);
     let (history_intent, history_intent_rx) = async_channel::unbounded::<HistoryIntent>();
+    let (update_tx, update_rx) = async_channel::unbounded::<UpdateOutcome>();
     let today = Local::now().date_naive();
     let initial_month = month_first(today);
     let state = Rc::new(RefCell::new(AppState {
@@ -1597,6 +1673,12 @@ fn on_activate(app: &adw::Application) {
         process_backend: process_backend.clone(),
         collector_box: collector_box.clone(),
         editable: editable.clone(),
+        update_check: update_check.clone(),
+        update_spinner: update_spinner.clone(),
+        update_status: update_status.clone(),
+        update_download: update_download.clone(),
+        update_notes: update_notes.clone(),
+        update_tx: update_tx.clone(),
     }));
 
     // 初始即禁用，等待 Connected 事件。
@@ -1627,6 +1709,17 @@ fn on_activate(app: &adw::Application) {
             state_for_loop.borrow().handle_event(event);
         }
     });
+
+    // 检查更新的结果回到主线程。
+    let state_for_updates = state.clone();
+    glib::MainContext::default().spawn_local(async move {
+        while let Ok(outcome) = update_rx.recv().await {
+            state_for_updates.borrow().handle_update(outcome);
+        }
+    });
+
+    let state_for_check = state.clone();
+    update_check.connect_clicked(move |_| state_for_check.borrow().start_update_check());
 
     // 控件变更标记 dirty。
     wire_dirty(&state, &language, "selected");
