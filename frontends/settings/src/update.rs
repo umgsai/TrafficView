@@ -89,6 +89,40 @@ pub fn parse_latest_release(body: &str, arch: &str) -> Result<ReleaseInfo, Check
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateOutcome {
+    UpToDate {
+        version: Version,
+    },
+    Available {
+        release: ReleaseInfo,
+        arch: String,
+    },
+    Failed(CheckError),
+}
+
+/// 与本地版本比较：只有严格更新才提示；本地更新（如自编译的开发版）视为已是最新。
+pub fn evaluate(release: ReleaseInfo, local: &Version, arch: &str) -> UpdateOutcome {
+    if release.version > *local {
+        UpdateOutcome::Available {
+            release,
+            arch: arch.to_owned(),
+        }
+    } else {
+        UpdateOutcome::UpToDate {
+            version: local.clone(),
+        }
+    }
+}
+
+/// GitHub 的 `published_at` 是 RFC 3339；统一展示 UTC 日历日，避免受本机时区影响。
+pub fn publish_date(published_at: &str) -> &str {
+    match published_at.as_bytes().get(10) {
+        Some(b'T' | b't' | b' ') => &published_at[..10],
+        _ => published_at,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,5 +237,36 @@ mod tests {
     fn release_without_html_url_is_malformed() {
         assert_eq!(parse_latest_release("{}", "amd64"), Err(CheckError::Malformed("json")));
         assert_eq!(parse_latest_release("not json", "amd64"), Err(CheckError::Malformed("json")));
+    }
+
+    #[test]
+    fn newer_release_is_available() {
+        let release = parse_latest_release(FIXTURE, "amd64").unwrap();
+        let outcome = evaluate(release, &v("1.2.0"), "amd64");
+        assert!(matches!(outcome, UpdateOutcome::Available { release, .. } if release.version == v("1.3.0")));
+    }
+
+    #[test]
+    fn same_or_older_release_is_up_to_date() {
+        for local in ["1.3.0", "1.4.0"] {
+            let release = parse_latest_release(FIXTURE, "amd64").unwrap();
+            let outcome = evaluate(release, &v(local), "amd64");
+            assert_eq!(outcome, UpdateOutcome::UpToDate { version: v(local) });
+        }
+    }
+
+    #[test]
+    fn numeric_not_lexicographic_comparison() {
+        let body = FIXTURE.replace("trafficview_1.3.0-1", "trafficview_1.10.0-1");
+        let release = parse_latest_release(&body, "amd64").unwrap();
+        assert!(matches!(evaluate(release, &v("1.9.0"), "amd64"), UpdateOutcome::Available { .. }));
+    }
+
+    #[test]
+    fn publish_date_is_utc_calendar_day() {
+        assert_eq!(publish_date("2026-11-29T23:30:00Z"), "2026-11-29");
+        assert_eq!(publish_date("2026-11-29T10:09:46+08:00"), "2026-11-29");
+        assert_eq!(publish_date("bad"), "bad");
+        assert_eq!(publish_date(""), "");
     }
 }
