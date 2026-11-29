@@ -17,8 +17,9 @@
 - 全部代码在 `frontends/settings`，新增 `update.rs`；`core::i18n` 增加中英文案；daemon 与 D-Bus 契约不变。
 - 新增依赖只进设置界面 workspace：`ureq`（rustls + webpki-roots）、`serde`、`serde_json`、`semver`。
 - 请求在**独立的短生命周期线程**执行，结果经 `async_channel` 回到 GTK 主线程；不得占用现有 D-Bus worker 线程，否则 10 秒超时期间会阻塞它的断连健康检查。
-- 「前往下载」使用 `gtk::UriLauncher` 打开 Release 页面。
-- 源码运行、未通过 deb 安装时：本地版本回退 `CARGO_PKG_VERSION`，功能照常可用。
+- 「前往下载」用 `gtk::LinkButton` 直指 Release 页面，与同页已有的 GitHub 链接同一写法。
+- 本地版本：`dpkg-query` 读已安装包的上游版本；未通过 deb 安装或版本不是三段语义化版本时回退 `CARGO_PKG_VERSION`，不出现「无法比较」状态。
+- 发布日期取 `published_at` 的 UTC 日历日，不随本机时区变化，保证文案可测。
 - API 地址可被环境变量 `TRAFFICVIEW_UPDATE_API_URL` 覆盖，仅供测试指向本地假服务器，默认值为 GitHub。
 
 ## 1. 背景与现状
@@ -69,8 +70,8 @@
 
 - 请求 `GET https://api.github.com/repos/umgsai/TrafficView/releases/latest`，带 `Accept: application/vnd.github+json` 与 `User-Agent`，总超时 10 秒。该端点自动排除 prerelease 与 draft。
 - 版本号**从资产文件名 `trafficview_<ver>-<rev>_<arch>.deb` 解析**，不依赖 tag 前缀（历史上前后不一致）；架构用 `dpkg --print-architecture` 匹配资产。
-- 本地版本优先取 `dpkg-query -W -f='${Version}' trafficview`（真实安装的包版本），失败时（源码运行、未装包）回退 `CARGO_PKG_VERSION`。
-- 比较用自写的 `x.y.z` 数字比较，不调 `dpkg --compare-versions`：项目版本一直是三段数字，自写才能纯函数单测；解析失败时不猜，直接展示两个版本号并提示无法比较。
+- 本地版本优先取 `dpkg-query -W -f='${Status}\t${Version}' trafficview` 中状态为 `install ok installed` 的上游版本，失败时（源码运行、未装包）回退 `CARGO_PKG_VERSION`。
+- 比较用 `semver` crate：项目版本一直是三段数字；资产文件名解析不出三段版本的 Release 视为内容无法识别，不猜。
 - 端点按创建时间而非版本号返回「最新」，所以客户端拿到后仍要比较；不比本地新就显示「已是最新版本」。
 - 只在用户点击时联网，不做后台定时检查，不发送任何遥测。
 - API base URL 支持环境变量覆盖（仅供测试指向本地假服务器），默认值硬编码为 GitHub。
