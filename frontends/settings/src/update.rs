@@ -194,12 +194,36 @@ fn fetch_latest(url: &str, arch: &str) -> Result<ReleaseInfo, CheckError> {
     parse_latest_release(&body, arch)
 }
 
-fn architecture() -> Option<String> {
-    None
+const PACKAGE: &str = "trafficview";
+
+/// 解析 `dpkg-query --show --showformat='${Status}\t${Version}'` 的输出。
+pub fn installed_version_from_query(output: &str) -> Option<Version> {
+    let (status, version) = output.trim().split_once('\t')?;
+    (status == "install ok installed")
+        .then(|| upstream_version(version))
+        .flatten()
 }
 
-fn installed_version() -> Option<Version> {
-    None
+/// 运行 dpkg 系工具并返回去掉首尾空白的 stdout；命令不存在或退出码非 0 时为 `None`。
+fn dpkg_output(program: &str, args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new(program).args(args).output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// `dpkg --print-architecture`；非 deb 系或 dpkg 不可用时为 `None`。
+pub fn architecture() -> Option<String> {
+    dpkg_output("dpkg", &["--print-architecture"])
+}
+
+/// 已安装的 trafficview 包版本；未通过 deb 安装时为 `None`，由调用方回退到编译期版本。
+pub fn installed_version() -> Option<Version> {
+    installed_version_from_query(&dpkg_output(
+        "dpkg-query",
+        &["--show", "--showformat=${Status}\t${Version}", PACKAGE],
+    )?)
 }
 
 #[cfg(test)]
@@ -347,6 +371,14 @@ mod tests {
         assert_eq!(publish_date("2026-11-29T10:09:46+08:00"), "2026-11-29");
         assert_eq!(publish_date("bad"), "bad");
         assert_eq!(publish_date(""), "");
+    }
+
+    #[test]
+    fn installed_version_requires_installed_status() {
+        assert_eq!(installed_version_from_query("install ok installed\t1.2.0-1\n"), Some(v("1.2.0")));
+        // 已卸载仅剩配置（rc）的包不算已安装。
+        assert_eq!(installed_version_from_query("deinstall ok config-files\t1.2.0-1"), None);
+        assert_eq!(installed_version_from_query(""), None);
     }
 
     mod http {
