@@ -2,15 +2,16 @@
 
 > 最后更新：2026-11-29
 > 当前里程碑：M0–M4 已完成（M2/M3 有少量真机项未覆盖），M5 进行中（Task 2 完成但性能预算未达标；Task 3 的 deb 部分完成，rpm/AppImage 未做）
-> 当前版本：1.3.0（历史流量月历 + 今日/本周/本月汇总 + 自适应设置页面）
+> 当前版本：1.4.0（设置界面检查更新）
 
 ## 一句话
 
 采集、D-Bus 守护进程、X11/Wayland 悬浮窗、托盘、GTK4 设置界面与历史/告警均已实现，
 并在 Cinnamon/X11、Ubuntu 26.04 LTS（GNOME 50.1 / Wayland）实机跑通；版本已统一到
-1.3.0，设置界面「历史」页提供流量月历与今日/本周/本月汇总，GUI 支持中英文，Debian
+1.4.0，设置界面「历史」页提供流量月历与今日/本周/本月汇总，「关于」页可检查
+GitHub Releases 是否有新版本（只检查与跳转），GUI 支持中英文，Debian
 主包脚本与发行说明已就绪。剩余发布工程是 daemon 稳态 CPU 0.400% 未达 0.3% 预算、
-rpm/AppImage，以及完整文档与提交。1.4.0 开发中：设置界面新增检查更新（只检查与跳转）。
+rpm/AppImage，以及完整文档与提交。
 
 ## 里程碑状态
 
@@ -23,10 +24,10 @@ rpm/AppImage，以及完整文档与提交。1.4.0 开发中：设置界面新�
 | M4 高级指标 | 完成 | GPU/eBPF 无硬件实测；`process-ebpf` 为空占位 feature，`backend=ebpf` 恒降级 |
 | M5 发布工程 | 进行中 | Task 2 完成（Step 4 未达标）；Task 3 完成 deb（rpm/AppImage 未做）；Task 4 完成 README/发行说明，专页文档未写；Task 1 未开始 |
 
-## 1.3.0 发布物
+## 1.4.0 发布物
 
-- 版本：根 workspace 与 `frontends/settings` 均为 `1.3.0`
-- 产物（执行 `./packaging/build-deb.sh` 后生成）：`dist/trafficview_1.3.0-1_amd64.deb`
+- 版本：根 workspace 与 `frontends/settings` 均为 `1.4.0`
+- 产物（执行 `./packaging/build-deb.sh` 后生成）：`dist/trafficview_1.4.0-1_amd64.deb`
   与 `dist/SHA256SUMS`
 - 打包方式：`packaging/build-deb.sh` + `dpkg-deb`，不依赖 debhelper/cargo-deb；
   依赖由 `dpkg-shlibdeps` 从暂存区二进制推导
@@ -35,6 +36,11 @@ rpm/AppImage，以及完整文档与提交。1.4.0 开发中：设置界面新�
   入口、hicolor 图标、README/dbus-v1/copyright/changelog
 - 不包含：eBPF/AF_PACKET 特权 helper、对应 system 单元与 `com.trafficview.Ebpf1.conf`；
   选到这些后端时由 daemon 按不可用降级
+- 1.4.0 相对 1.3.0：设置界面「关于」页新增「软件更新」分组，手动检查 GitHub Releases，
+  有新版本时打开发布页（只检查与跳转，不下载、不安装、不提权，无后台检查）；本地
+  版本取自 dpkg，最新版本从资产文件名解析；区分网络不通、限流、HTTP 错误与响应无法
+  识别；跟随系统代理环境变量。设置界面新增 ureq/serde_json/semver，守护进程、D-Bus
+  契约与配置格式不变
 - 1.3.0 相对 1.2.1：设置界面「历史」页重构为流量月历（逐日上下行、翻月、
   今日/本周/本月汇总卡、按周与按网卡明细）；D-Bus 新增只读
   `GetTrafficOverview` / `GetTrafficRange`，原 `GetTrafficSummary` 不变；
@@ -51,7 +57,7 @@ rpm/AppImage，以及完整文档与提交。1.4.0 开发中：设置界面新�
   卸载清理命令
 - 1.1.1 相对 1.1.0：默认主题改 dark；设置界面新增「关于」页；CPU/GPU 温度默认
   内联显示；文档更正发行版支持范围
-- 发行说明：`docs/releases/1.3.0.md`（1.2.x / 1.1.x / 1.0.x 见 `docs/releases/`）
+- 发行说明：`docs/releases/1.4.0.md`（1.3.x / 1.2.x / 1.1.x / 1.0.x 见 `docs/releases/`）
 
 启动链：登录时 `/etc/xdg/autostart/trafficview-session.desktop` 调用
 `/usr/libexec/trafficview-session`，依次确保 daemon 在跑、等待 `com.trafficview.Daemon1`
@@ -97,6 +103,18 @@ cargo build --manifest-path frontends/settings/Cargo.toml   # 设置界面（独
 设置界面查找顺序：与 `trafficview` 同目录 → `PATH`。本地调试需要软链：
 `ln -sf ../../frontends/settings/target/debug/trafficview-settings target/release/trafficview-settings`（`target/` 不入库，打包时两二进制同装 `/usr/bin`）。
 
+## 最近验收（2026-11-29，1.4.0）
+
+- 检查更新（源码构建，Deepin 25 / amd64，已安装 1.2.0-1）：点击后显示
+  「发现新版本 1.3.0，发布于 2026-11-29。」、发行说明与「前往下载」，
+  经实际运行确认；指向不可达地址时显示「无法连接到 GitHub，请检查网络。」，
+  英文文案同样经实际运行确认。
+- 自动化：`update` 模块 24 项单元测试，覆盖文件名解析、响应解析、版本比较、
+  假服务器下的成功 / 限流 / HTTP 错误 / 连接失败、dpkg 输出解析与中英文案。
+- `cargo fmt`、`clippy -D warnings`、`cargo test --workspace` 与设置界面独立
+  workspace（50 项）通过。
+- 未覆盖：1.4.0 的 deb 尚未构建与安装验收；Linux Mint 与 Ubuntu 26.04 上未验证。
+
 ## 最近验收（2026-11-29，1.3.0）
 
 - 设置界面「历史」页：月历逐日上下行、翻月、「今天」、今日/本周/本月汇总卡、
@@ -126,7 +144,7 @@ cargo build --manifest-path frontends/settings/Cargo.toml   # 设置界面（独
 
 ## 最近验收（2026-11-27，1.2.0）
 
-- 中英文多语言：`core::i18n` 125 条文案表、`language` 配置（`auto|zh|en`）与
+- 中英文多语言：`core::i18n` 173 条文案表、`language` 配置（`auto|zh|en`）与
   托盘菜单/tooltip、daemon 告警与桌面通知、设置界面「通用」页语言下拉全部接入；
   `fmt`、`clippy -D warnings`、`cargo test --workspace`（含设置界面独立 workspace）通过。
 - 悬浮窗乱码定位：Linux Mint 22.3 / Cinnamon（GTK 4.14.5、libadwaita 1.5.0）上数字与
@@ -221,6 +239,8 @@ cargo build --manifest-path frontends/settings/Cargo.toml   # 设置界面（独
   为 t64 命名。
 - 当前开发/打包环境：Deepin 25（crimson）/ amd64 / X11；GTK 4.18.6、libadwaita 1.5.0；
   Rust 1.100.0。
+- 1.4.0 的开发与验证环境：Deepin 25 / amd64；GTK 4.18.6、libadwaita 1.5.0；
+  Rust 1.100.0（源码构建，deb 待构建）。
 - 1.3.0 的构建环境：Deepin 25 / amd64；GTK 4.18.6、libadwaita 1.5.0；
   Rust 1.100.0。
 - 1.2.0 的构建与实机验证环境：Linux Mint 22.3（Cinnamon/X11）/ amd64；
@@ -245,19 +265,21 @@ b2f1b7e chore(release): 发布 1.2.0
 ```
 
 1.2.1 的版本号、`Cargo.lock`、changelog、发行说明、README 与项目状态随发布提交，
-并打 tag `v1.2.1`；1.3.0 的对应改动随本次发布提交。
+并打 tag `v1.2.1`；1.3.0 与 1.4.0 的对应改动随各自的发布提交。
 
 ## 从这里继续
 
-1. **重装并复核最新包**：`sudo dpkg -i dist/trafficview_1.3.0-1_amd64.deb`，确认启动菜单
+1. **完成 1.4.0 发布**：`./packaging/build-deb.sh` 产出 `dist/trafficview_1.4.0-1_amd64.deb`，
+   安装后复核「关于」页显示 1.4.0、检查更新提示「已是最新版本 1.4.0」；推送 `master`，
+   打 tag `v1.4.0`，上传 deb 与 `SHA256SUMS` 到 GitHub Release。
+2. **重装并复核最新包**：`sudo dpkg -i dist/trafficview_1.4.0-1_amd64.deb`，确认启动菜单
    同时有 `TrafficView` 与 `TrafficView Settings`、重复点击不产生第二份托盘/悬浮窗、
    托盘子菜单与静态图标正常、悬浮窗拖动跟手、注销重登后自启动正常；并验证
    `language` 在 auto/zh/en 下的托盘、通知与设置界面表现；随后复跑完整质量门。
-2. **决定 CPU 预算方向**（阻塞 M5 Step 4）：继续优化慢变采集器/无订阅者跳过序列化，
+3. **决定 CPU 预算方向**（阻塞 M5 Step 4）：继续优化慢变采集器/无订阅者跳过序列化，
    或在真实非虚拟化硬件复测后接受差距。
-3. 继续 M5：Task 3 的 rpm/AppImage；Task 4 的 install/configuration/skins/plugins/
+4. 继续 M5：Task 3 的 rpm/AppImage；Task 4 的 install/configuration/skins/plugins/
    desktop-support/permissions/release 专页；Task 1 的 TrafficMonitor 皮肤转换器。
-4. 发布 1.4.0（检查更新）：升版本号、changelog、发行说明。
 5. **LICENSE 仍未提供**：打包测试可做，公开发布必须先由项目所有者决定许可证。
 
 ## 遗留清单（不阻塞发布）

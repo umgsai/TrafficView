@@ -1,3 +1,18 @@
+trafficview (1.4.0-1) unstable; urgency=medium
+
+  * 设置界面「关于」页新增「软件更新」分组：点击「检查更新」查询 GitHub Releases，
+    显示最新版本号、发布日期与发行说明；有新版本时提供「前往下载」按钮，打开发布页。
+  * 只做检查与跳转：不下载、不安装、不提权、不重启；没有后台自动检查，仅在点击时
+    联网。只有最新版本严格高于本地版本时才提示。
+  * 本地版本取自已安装 deb 的版本（dpkg-query），未通过 deb 安装时回退编译期版本；
+    最新版本从 Release 资产文件名解析，不依赖 tag 前缀。
+  * 请求跟随系统代理环境变量（http_proxy / https_proxy / no_proxy）；区分网络不通、
+    API 限流、HTTP 错误与响应无法识别四种失败，并给出对应提示。
+  * 设置界面新增依赖 ureq（rustls）、serde_json 与 semver，仅限独立 workspace；
+    守护进程、D-Bus 契约与配置格式不变。
+
+ -- TrafficView Maintainers <maintainers@trafficview.invalid>  Sun, 29 Nov 2026 19:30:00 +0800
+
 trafficview (1.3.0-1) unstable; urgency=medium
 
   * 设置界面「历史」页重构为流量月历：每天显示日号、上下行流量与迷你条，
