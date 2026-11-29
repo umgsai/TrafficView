@@ -10,7 +10,7 @@
 并在 Cinnamon/X11、Ubuntu 26.04 LTS（GNOME 50.1 / Wayland）实机跑通；版本已统一到
 1.3.0，设置界面「历史」页提供流量月历与今日/本周/本月汇总，GUI 支持中英文，Debian
 主包脚本与发行说明已就绪。剩余发布工程是 daemon 稳态 CPU 0.400% 未达 0.3% 预算、
-rpm/AppImage，以及完整文档与提交。
+rpm/AppImage，以及完整文档与提交。1.4.0 开发中：设置界面新增检查更新（只检查与跳转）。
 
 ## 里程碑状态
 
@@ -257,7 +257,8 @@ b2f1b7e chore(release): 发布 1.2.0
    或在真实非虚拟化硬件复测后接受差距。
 3. 继续 M5：Task 3 的 rpm/AppImage；Task 4 的 install/configuration/skins/plugins/
    desktop-support/permissions/release 专页；Task 1 的 TrafficMonitor 皮肤转换器。
-4. **LICENSE 仍未提供**：打包测试可做，公开发布必须先由项目所有者决定许可证。
+4. 发布 1.4.0（检查更新）：升版本号、changelog、发行说明。
+5. **LICENSE 仍未提供**：打包测试可做，公开发布必须先由项目所有者决定许可证。
 
 ## 遗留清单（不阻塞发布）
 
