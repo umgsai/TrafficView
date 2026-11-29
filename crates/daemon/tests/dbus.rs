@@ -23,6 +23,12 @@ trait Daemon1 {
         scope: &str,
         iface_stable: &str,
     ) -> zbus::Result<HashMap<String, OwnedValue>>;
+    fn get_traffic_overview(&self) -> zbus::Result<HashMap<String, OwnedValue>>;
+    fn get_traffic_range(
+        &self,
+        scope: &str,
+        anchor: &str,
+    ) -> zbus::Result<HashMap<String, OwnedValue>>;
     fn get_interface_details(&self) -> zbus::Result<HashMap<String, OwnedValue>>;
     fn get_config(&self) -> zbus::Result<HashMap<String, OwnedValue>>;
     fn update_config(&self, updates: HashMap<String, OwnedValue>) -> zbus::Result<()>;
@@ -409,6 +415,30 @@ async fn traffic_summary_and_interface_details_are_exposed() {
     assert!(
         proxy.get_traffic_summary("year", "").await.is_err(),
         "invalid scope must be rejected instead of returning all history"
+    );
+
+    let overview = proxy.get_traffic_overview().await.unwrap();
+    for key in ["today", "week", "month"] {
+        let total: HashMap<String, OwnedValue> =
+            overview[key].try_clone().unwrap().try_into().unwrap();
+        for field in ["start", "end", "rx", "tx"] {
+            assert!(total.contains_key(field), "missing overview {key}.{field}");
+        }
+    }
+
+    let range = proxy.get_traffic_range("week", "2026-11-29").await.unwrap();
+    for key in ["scope", "start", "end", "rx", "tx", "days", "interfaces"] {
+        assert!(range.contains_key(key), "missing range key {key}");
+    }
+    assert_eq!(range["days"].value_signature().to_string(), "av");
+    assert_eq!(range["interfaces"].value_signature().to_string(), "av");
+    assert!(
+        proxy.get_traffic_range("year", "2026-11-29").await.is_err(),
+        "invalid range scope must be rejected"
+    );
+    assert!(
+        proxy.get_traffic_range("day", "2026-13-01").await.is_err(),
+        "invalid anchor must be rejected"
     );
 
     let details = proxy.get_interface_details().await.unwrap();

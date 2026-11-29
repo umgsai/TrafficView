@@ -18,6 +18,124 @@ fn open_file(path: &std::path::Path) -> HistoryStore {
 }
 
 #[test]
+fn range_groups_days_and_interfaces_for_day_week_and_month() {
+    let mut store = memory();
+    let eth = store.upsert_interface("mac:aa", "eth0").unwrap();
+    let wifi = store.upsert_interface("mac:bb", "wlan0").unwrap();
+    store
+        .add_delta(eth, at("2026-11-28T10:00:00Z"), 500, 100)
+        .unwrap();
+    store
+        .add_delta(wifi, at("2026-11-29T10:00:00Z"), 1000, 2000)
+        .unwrap();
+    store
+        .add_delta(eth, at("2026-11-29T11:00:00Z"), 300, 400)
+        .unwrap();
+    store
+        .add_delta(eth, at("2026-10-31T10:00:00Z"), 7, 7)
+        .unwrap();
+
+    let day = store.range("day", "2026-11-29").unwrap();
+    assert_eq!(
+        (day.start.as_str(), day.end.as_str()),
+        ("2026-11-29", "2026-11-29")
+    );
+    assert_eq!((day.rx, day.tx), (1300, 2400));
+    assert_eq!(day.days.len(), 1);
+    assert_eq!(day.days[0].date, "2026-11-29");
+    assert_eq!(day.interfaces.len(), 2);
+
+    let week = store.range("week", "2026-11-29").unwrap();
+    assert_eq!(week.days.iter().map(|d| d.rx).sum::<u64>(), week.rx);
+    assert_eq!(week.days.iter().map(|d| d.tx).sum::<u64>(), week.tx);
+    // 周区间必须正好 7 天且包含锚点。
+    assert!(week.start.as_str() <= "2026-11-29" && week.end.as_str() >= "2026-11-29");
+    assert!(week
+        .days
+        .iter()
+        .all(|d| d.date >= week.start && d.date <= week.end));
+
+    let month = store.range("month", "2026-11").unwrap();
+    assert_eq!(
+        (month.start.as_str(), month.end.as_str()),
+        ("2026-11-01", "2026-11-30")
+    );
+    assert_eq!((month.rx, month.tx), (1800, 2500));
+    assert_eq!(month.days.len(), 2);
+    assert_eq!(month.days.iter().map(|d| d.rx).sum::<u64>(), month.rx);
+}
+
+#[test]
+fn month_range_includes_the_leap_day() {
+    let store = memory();
+    let february = store.range("month", "2028-02").unwrap();
+    assert_eq!(
+        (february.start.as_str(), february.end.as_str()),
+        ("2028-02-01", "2028-02-29")
+    );
+}
+
+#[test]
+fn week_range_uses_monday_as_the_first_day() {
+    let store = memory();
+    // 2026-11-29 是周日，所在周为 11-23（周一）至 11-29。
+    let week = store.range("week", "2026-11-29").unwrap();
+    assert_eq!(
+        (week.start.as_str(), week.end.as_str()),
+        ("2026-11-23", "2026-11-29")
+    );
+    let monday = store.range("week", "2026-11-23").unwrap();
+    assert_eq!(
+        (monday.start.as_str(), monday.end.as_str()),
+        ("2026-11-23", "2026-11-29")
+    );
+}
+
+#[test]
+fn range_rejects_unknown_scope_and_bad_anchor() {
+    let store = memory();
+    assert!(store
+        .range("year", "2026-11-29")
+        .unwrap_err()
+        .to_string()
+        .contains("invalid history scope"));
+    assert!(store.range("day", "2026-13-01").is_err());
+    assert!(store.range("month", "2026-1").is_err());
+}
+
+#[test]
+fn overview_matches_the_same_ranges() {
+    let mut store = memory();
+    let eth = store.upsert_interface("mac:aa", "eth0").unwrap();
+    store
+        .add_delta(eth, at("2026-11-29T10:00:00Z"), 1000, 2000)
+        .unwrap();
+    store
+        .add_delta(eth, at("2026-11-24T10:00:00Z"), 300, 300)
+        .unwrap();
+    store
+        .add_delta(eth, at("2026-11-02T10:00:00Z"), 50, 50)
+        .unwrap();
+
+    let now = at("2026-11-29T12:00:00Z");
+    let overview = store.overview(now).unwrap();
+    assert_eq!(
+        (overview.today.start.as_str(), overview.today.end.as_str()),
+        ("2026-11-29", "2026-11-29")
+    );
+    assert_eq!((overview.today.rx, overview.today.tx), (1000, 2000));
+    assert_eq!(overview.week.start, "2026-11-23");
+    assert_eq!(overview.week.end, "2026-11-29");
+    assert_eq!((overview.week.rx, overview.week.tx), (1300, 2300));
+    assert_eq!(overview.month.start, "2026-11-01");
+    assert_eq!(overview.month.end, "2026-11-30");
+    assert_eq!((overview.month.rx, overview.month.tx), (1350, 2350));
+
+    let month = store.range("month", "2026-11").unwrap();
+    assert_eq!((overview.month.rx, overview.month.tx), (month.rx, month.tx));
+}
+
+#[test]
 fn minute_and_day_totals_are_updated_in_one_transaction() {
     let mut store = memory();
     let id = store.upsert_interface("mac:aa", "eth0").unwrap();

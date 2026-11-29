@@ -268,4 +268,42 @@ request `{"t":<unix 秒浮点>,"interval_ms":<u32>}`，response
 值为 `available b, reason s`；插件失败不影响其他键与基础指标。配置新增
 `[plugins] enabled = true`，只控制是否运行插件，不清空已发布的 `plugin` 键语义。
 
+## M5 增量（非破坏）
+
+M5 只新增两个只读方法，未修改既有字段/信号语义；历史时区仍沿用
+`history.timezone_offset_minutes`。
+
+### 新增 Methods
+
+| 名称 | 签名 | 语义 |
+|---|---|---|
+| `GetTrafficOverview` | `() -> a{sv}` | 今日/本周/本月合计，边界按历史时区计算；本周固定周一到周日 |
+| `GetTrafficRange` | `ss -> a{sv}` | `(scope, anchor)`；scope 只接受 `day`/`week`/`month`，否则 `InvalidArgs`；anchor 为 `day`/`week` 的 `YYYY-MM-DD` 或 `month` 的 `YYYY-MM` |
+
+`GetTrafficOverview` 返回键固定为：
+
+```text
+today  a{sv}  {start s, end s, rx t, tx t}
+week   a{sv}  {start s, end s, rx t, tx t}
+month  a{sv}  {start s, end s, rx t, tx t}
+```
+
+`GetTrafficRange` 返回键固定为：
+
+```text
+scope       s    day | week | month（回显）
+start       s    区间首日 YYYY-MM-DD
+end         s    区间末日 YYYY-MM-DD
+rx          t    区间下行字节总和
+tx          t    区间上行字节总和
+days        av   仅含有记录的日期：[{date s, rx t, tx t}]，按日期升序
+interfaces  av   [{stable s, name s, rx t, tx t}]，按名称升序
+```
+
+`day` 的区间即当天；`week` 取 anchor 所在周（周一至周日，可跨月/跨年）；
+`month` 为 anchor 当月首末日。`days` 不补齐无记录日期，由前端按 `start..end`
+零填充；`days` 之和与 `rx`/`tx` 一致（缺失日期视为 0）。日期/月份格式非法
+返回 `InvalidArgs`，历史库不可用返回 `Failed("traffic history is unavailable")`，
+不得伪造 0 值。
+
 

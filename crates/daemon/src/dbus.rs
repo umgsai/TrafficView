@@ -17,8 +17,9 @@ use trafficview_core::{
         OverlayConfig, PluginsConfig, PositionPreset, ProcessTrafficBackend, ProcessTrafficConfig,
         RateUnit, ThemeMode, SAMPLE_INTERVAL_MAX_MS, SAMPLE_INTERVAL_MIN_MS,
     },
-    i18n, BatterySample, CpuSample, DiskSample, FilesystemSample, GpuSample, InterfaceInfo,
-    MemSample, NetSample, ProcessTrafficSample, Snapshot, TempSample, TrafficSummary,
+    i18n, BatterySample, CpuSample, DailyTrafficDay, DiskSample, FilesystemSample, GpuSample,
+    InterfaceInfo, InterfaceTraffic, MemSample, NetSample, PeriodTotal, ProcessTrafficSample,
+    RangeTraffic, Snapshot, TempSample, TrafficOverview, TrafficSummary,
 };
 use zbus::{
     object_server::SignalContext,
@@ -207,6 +208,54 @@ impl Daemon1 {
                 .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))?
         };
         Ok(traffic_summary_to_dbus(&summary))
+    }
+
+    /// M5 新增：今日/本周/本月合计；边界按历史时区计算。
+    async fn get_traffic_overview(&self) -> zbus::fdo::Result<HashMap<String, OwnedValue>> {
+        let history = self.state.read().await.history.clone();
+        let Some(history) = history else {
+            return Err(zbus::fdo::Error::Failed(
+                "traffic history is unavailable".into(),
+            ));
+        };
+        let overview = {
+            let store = history
+                .lock()
+                .map_err(|_| zbus::fdo::Error::Failed("history mutex is poisoned".into()))?;
+            store
+                .overview(Utc::now())
+                .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))?
+        };
+        Ok(traffic_overview_to_dbus(&overview))
+    }
+
+    /// M5 新增：日/周/月区间明细。`anchor` 为区间内任意日期（`YYYY-MM-DD`），
+    /// 月粒度使用 `YYYY-MM`；周固定周一到周日。
+    async fn get_traffic_range(
+        &self,
+        scope: &str,
+        anchor: &str,
+    ) -> zbus::fdo::Result<HashMap<String, OwnedValue>> {
+        if !matches!(scope, "day" | "week" | "month") {
+            return Err(zbus::fdo::Error::InvalidArgs(format!(
+                "unsupported scope '{scope}'; use day, week or month"
+            )));
+        }
+        let history = self.state.read().await.history.clone();
+        let Some(history) = history else {
+            return Err(zbus::fdo::Error::Failed(
+                "traffic history is unavailable".into(),
+            ));
+        };
+        let range = {
+            let store = history
+                .lock()
+                .map_err(|_| zbus::fdo::Error::Failed("history mutex is poisoned".into()))?;
+            store
+                .range(scope, anchor)
+                .map_err(|error| zbus::fdo::Error::InvalidArgs(error.to_string()))?
+        };
+        Ok(traffic_range_to_dbus(&range))
     }
 
     /// M3 新增：网卡详情；键为接口名，值为 `a{sv}`。原 `Interfaces` 属性保持兼容。
@@ -525,10 +574,8 @@ fn plugin_value(plugin: &BTreeMap<String, String>) -> Value<'static> {
     Value::from(map)
 }
 
-/// `GetTrafficSummary` 的固定返回键：scope/start/end/rx/tx/interfaces。
-pub fn traffic_summary_to_dbus(summary: &TrafficSummary) -> HashMap<String, OwnedValue> {
-    let interfaces = summary
-        .interfaces
+fn interface_traffic_values(interfaces: &[InterfaceTraffic]) -> Vec<Value<'static>> {
+    interfaces
         .iter()
         .map(|iface| {
             let mut map: HashMap<String, Value<'static>> = HashMap::new();
@@ -538,14 +585,68 @@ pub fn traffic_summary_to_dbus(summary: &TrafficSummary) -> HashMap<String, Owne
             map.insert("tx".into(), Value::from(iface.tx));
             Value::from(map)
         })
-        .collect::<Vec<Value<'static>>>();
+        .collect()
+}
+
+/// `GetTrafficSummary` 的固定返回键：scope/start/end/rx/tx/interfaces。
+pub fn traffic_summary_to_dbus(summary: &TrafficSummary) -> HashMap<String, OwnedValue> {
     let mut top: HashMap<String, OwnedValue> = HashMap::new();
     top.insert("scope".into(), owned(Value::from(summary.scope.clone())));
     top.insert("start".into(), owned(Value::from(summary.start.clone())));
     top.insert("end".into(), owned(Value::from(summary.end.clone())));
     top.insert("rx".into(), owned(Value::from(summary.rx)));
     top.insert("tx".into(), owned(Value::from(summary.tx)));
-    top.insert("interfaces".into(), owned(Value::from(interfaces)));
+    top.insert(
+        "interfaces".into(),
+        owned(Value::from(interface_traffic_values(&summary.interfaces))),
+    );
+    top
+}
+
+fn period_total_value(total: &PeriodTotal) -> Value<'static> {
+    let mut map: HashMap<String, Value<'static>> = HashMap::new();
+    map.insert("start".into(), Value::from(total.start.clone()));
+    map.insert("end".into(), Value::from(total.end.clone()));
+    map.insert("rx".into(), Value::from(total.rx));
+    map.insert("tx".into(), Value::from(total.tx));
+    Value::from(map)
+}
+
+/// `GetTrafficOverview` 的固定返回键：today/week/month，各为 `a{sv}`。
+pub fn traffic_overview_to_dbus(overview: &TrafficOverview) -> HashMap<String, OwnedValue> {
+    let mut top: HashMap<String, OwnedValue> = HashMap::new();
+    top.insert("today".into(), owned(period_total_value(&overview.today)));
+    top.insert("week".into(), owned(period_total_value(&overview.week)));
+    top.insert("month".into(), owned(period_total_value(&overview.month)));
+    top
+}
+
+fn daily_traffic_value(day: &DailyTrafficDay) -> Value<'static> {
+    let mut map: HashMap<String, Value<'static>> = HashMap::new();
+    map.insert("date".into(), Value::from(day.date.clone()));
+    map.insert("rx".into(), Value::from(day.rx));
+    map.insert("tx".into(), Value::from(day.tx));
+    Value::from(map)
+}
+
+/// `GetTrafficRange` 的固定返回键：scope/start/end/rx/tx/days/interfaces。
+pub fn traffic_range_to_dbus(range: &RangeTraffic) -> HashMap<String, OwnedValue> {
+    let days = range
+        .days
+        .iter()
+        .map(daily_traffic_value)
+        .collect::<Vec<_>>();
+    let mut top: HashMap<String, OwnedValue> = HashMap::new();
+    top.insert("scope".into(), owned(Value::from(range.scope.clone())));
+    top.insert("start".into(), owned(Value::from(range.start.clone())));
+    top.insert("end".into(), owned(Value::from(range.end.clone())));
+    top.insert("rx".into(), owned(Value::from(range.rx)));
+    top.insert("tx".into(), owned(Value::from(range.tx)));
+    top.insert("days".into(), owned(Value::from(days)));
+    top.insert(
+        "interfaces".into(),
+        owned(Value::from(interface_traffic_values(&range.interfaces))),
+    );
     top
 }
 

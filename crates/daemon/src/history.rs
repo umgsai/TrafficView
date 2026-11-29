@@ -11,7 +11,10 @@ use std::{
 
 use chrono::{DateTime, Datelike, FixedOffset, Local, NaiveDate, NaiveDateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
-use trafficview_core::{config::parse_offset_minutes, InterfaceTraffic, TrafficSummary};
+use trafficview_core::{
+    config::parse_offset_minutes, DailyTrafficDay, InterfaceTraffic, PeriodTotal, RangeTraffic,
+    TrafficOverview, TrafficSummary,
+};
 
 /// 当前 schema 版本；遇到更高版本时拒绝启动而不尝试降级。
 pub const SCHEMA_VERSION: i64 = 1;
@@ -344,6 +347,137 @@ impl HistoryStore {
         })
     }
 
+    /// 按 scope 解析日期区间并返回逐日与按网卡的明细。
+    ///
+    /// `anchor`：`day`/`week` 为区间内任意 `YYYY-MM-DD`，`month` 为 `YYYY-MM`。
+    /// 周固定从周一开始，到周日结束。
+    pub fn range(&self, scope: &str, anchor: &str) -> Result<RangeTraffic, HistoryError> {
+        let (start, end) = self.resolve_range(scope, anchor)?;
+        let start_key = start.format("%Y-%m-%d").to_string();
+        let end_key = end.format("%Y-%m-%d").to_string();
+        let days = self.days_between(&start_key, &end_key)?;
+        let interfaces = self.interfaces_between(&start_key, &end_key)?;
+        let rx = interfaces
+            .iter()
+            .try_fold(0u64, |acc, iface| acc.checked_add(iface.rx))
+            .ok_or_else(|| HistoryError::Overflow("range rx total".into()))?;
+        let tx = interfaces
+            .iter()
+            .try_fold(0u64, |acc, iface| acc.checked_add(iface.tx))
+            .ok_or_else(|| HistoryError::Overflow("range tx total".into()))?;
+        Ok(RangeTraffic {
+            scope: scope.to_owned(),
+            start: start_key,
+            end: end_key,
+            rx,
+            tx,
+            days,
+            interfaces,
+        })
+    }
+
+    /// 今日/本周/本月合计；周期边界按历史时区计算。
+    pub fn overview(&self, now: DateTime<Utc>) -> Result<TrafficOverview, HistoryError> {
+        let today = now.with_timezone(&self.tz).date_naive();
+        let week_start =
+            today - chrono::Duration::days(i64::from(today.weekday().num_days_from_monday()));
+        let week_end = week_start + chrono::Duration::days(6);
+        let month_start = NaiveDate::from_ymd_opt(today.year(), today.month(), 1)
+            .ok_or_else(|| HistoryError::Schema("invalid month".into()))?;
+        Ok(TrafficOverview {
+            today: self.period_total(today, today)?,
+            week: self.period_total(week_start, week_end)?,
+            month: self.period_total(month_start, last_day_of_month(month_start))?,
+        })
+    }
+
+    fn resolve_range(
+        &self,
+        scope: &str,
+        anchor: &str,
+    ) -> Result<(NaiveDate, NaiveDate), HistoryError> {
+        match scope {
+            "day" => {
+                let date = parse_day(anchor)?;
+                Ok((date, date))
+            }
+            "week" => {
+                let date = parse_day(anchor)?;
+                let start =
+                    date - chrono::Duration::days(i64::from(date.weekday().num_days_from_monday()));
+                Ok((start, start + chrono::Duration::days(6)))
+            }
+            "month" => {
+                let first = parse_month(anchor)?;
+                Ok((first, last_day_of_month(first)))
+            }
+            other => Err(HistoryError::Schema(format!(
+                "invalid history scope '{other}'; use day, week or month"
+            ))),
+        }
+    }
+
+    fn period_total(&self, start: NaiveDate, end: NaiveDate) -> Result<PeriodTotal, HistoryError> {
+        let (rx, tx) = self.total_between(
+            &start.format("%Y-%m-%d").to_string(),
+            &end.format("%Y-%m-%d").to_string(),
+        )?;
+        Ok(PeriodTotal {
+            start: start.format("%Y-%m-%d").to_string(),
+            end: end.format("%Y-%m-%d").to_string(),
+            rx,
+            tx,
+        })
+    }
+
+    fn total_between(&self, start: &str, end: &str) -> Result<(u64, u64), HistoryError> {
+        let pair: (i64, i64) = self.conn.query_row(
+            "SELECT COALESCE(SUM(rx),0), COALESCE(SUM(tx),0)
+             FROM traffic_day WHERE ymd BETWEEN ?1 AND ?2",
+            params![start, end],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok((from_i64(pair.0, "rx")?, from_i64(pair.1, "tx")?))
+    }
+
+    fn days_between(&self, start: &str, end: &str) -> Result<Vec<DailyTrafficDay>, HistoryError> {
+        let mut statement = self.conn.prepare(
+            "SELECT ymd, COALESCE(SUM(rx),0), COALESCE(SUM(tx),0)
+             FROM traffic_day WHERE ymd BETWEEN ?1 AND ?2
+             GROUP BY ymd ORDER BY ymd",
+        )?;
+        let rows = statement.query_map(params![start, end], |row| {
+            Ok(DailyTrafficDay {
+                date: row.get(0)?,
+                rx: row.get::<_, i64>(1)? as u64,
+                tx: row.get::<_, i64>(2)? as u64,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    fn interfaces_between(
+        &self,
+        start: &str,
+        end: &str,
+    ) -> Result<Vec<InterfaceTraffic>, HistoryError> {
+        let mut statement = self.conn.prepare(
+            "SELECT i.stable, i.name, COALESCE(SUM(d.rx),0), COALESCE(SUM(d.tx),0)
+             FROM traffic_day d JOIN iface i ON i.id=d.iface_id
+             WHERE d.ymd BETWEEN ?1 AND ?2
+             GROUP BY i.id ORDER BY i.name",
+        )?;
+        let rows = statement.query_map(params![start, end], |row| {
+            Ok(InterfaceTraffic {
+                stable: row.get(0)?,
+                name: row.get(1)?,
+                rx: row.get::<_, i64>(2)? as u64,
+                tx: row.get::<_, i64>(3)? as u64,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// 已知网卡的 stable/name 列表，供 CLI 与 D-Bus 列举。
     pub fn interfaces(&self) -> Result<Vec<(String, String)>, HistoryError> {
         let mut statement = self
@@ -417,6 +551,41 @@ fn add_rows(
         params![id, ymd, rx, tx],
     )?;
     Ok(())
+}
+
+/// chrono 接受非补零月份，这里额外要求固定 `YYYY-MM-DD` 形状。
+fn parse_day(value: &str) -> Result<NaiveDate, HistoryError> {
+    let bytes = value.as_bytes();
+    let shaped = bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| matches!(index, 4 | 7) || byte.is_ascii_digit());
+    if !shaped {
+        return Err(HistoryError::Schema(format!(
+            "invalid date '{value}'; use YYYY-MM-DD"
+        )));
+    }
+    NaiveDate::parse_from_str(value, "%Y-%m-%d")
+        .map_err(|error| HistoryError::Schema(format!("invalid date '{value}': {error}")))
+}
+
+/// 月粒度要求固定 `YYYY-MM`。
+fn parse_month(value: &str) -> Result<NaiveDate, HistoryError> {
+    let bytes = value.as_bytes();
+    let shaped = bytes.len() == 7
+        && bytes[4] == b'-'
+        && bytes[..4].iter().all(u8::is_ascii_digit)
+        && bytes[5..].iter().all(u8::is_ascii_digit);
+    if !shaped {
+        return Err(HistoryError::Schema(format!(
+            "invalid month '{value}'; use YYYY-MM"
+        )));
+    }
+    NaiveDate::parse_from_str(&format!("{value}-01"), "%Y-%m-%d")
+        .map_err(|error| HistoryError::Schema(format!("invalid month '{value}': {error}")))
 }
 
 fn parse_minute_key(key: &str) -> Result<i64, HistoryError> {

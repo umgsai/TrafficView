@@ -9,15 +9,23 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use adw::prelude::*;
+use chrono::{Datelike, Local, NaiveDate};
 use gtk4 as gtk;
 use libadwaita as adw;
-use trafficview_core::config::ConfigStore;
 use trafficview_core::i18n::{self, tr, trf, Language};
+use trafficview_core::{config::ConfigStore, format::format_bytes};
 use zbus::zvariant::OwnedValue;
 
 use crate::autostart;
 use crate::config_model::{UiAlertRule, UiConfig, UiItem};
-use crate::dbus::{ClientEvent, DaemonClient};
+use crate::dbus::{
+    ClientEvent, DaemonClient, DailyTrafficDayView, PeriodTotalView, TrafficOverviewView,
+    TrafficRangeView,
+};
+use crate::summary::{
+    bar_fraction, calendar_month, fill_days, month_first, month_last, month_weeks, parse_date,
+    shift_month, DayCell, SummaryScope, WeekBucket,
+};
 
 const SAMPLE_MIN: f64 = 500.0;
 const SAMPLE_MAX: f64 = 30_000.0;
@@ -30,6 +38,34 @@ const SMOOTHING_VALUES: &[&str] = &["none", "moving_average_3", "ema"];
 const THEME_VALUES: &[&str] = &["auto", "light", "dark"];
 const OVERLAY_UNIT_VALUES: &[&str] = &["bytes", "bits"];
 const PROCESS_BACKEND_VALUES: &[&str] = &["off", "ebpf", "af_packet", "auto"];
+const WEEKDAY_KEYS: [&str; 7] = [
+    "settings.history.weekday.mon",
+    "settings.history.weekday.tue",
+    "settings.history.weekday.wed",
+    "settings.history.weekday.thu",
+    "settings.history.weekday.fri",
+    "settings.history.weekday.sat",
+    "settings.history.weekday.sun",
+];
+
+/// 动态日历与周列表发出的交互，避免在闭包里持有整个 `AppState`。
+#[derive(Debug, Clone, Copy)]
+enum HistoryIntent {
+    SelectDay(NaiveDate),
+    SelectWeek(NaiveDate),
+}
+
+fn weekday_label(lang: Language, date: NaiveDate) -> &'static str {
+    tr(
+        lang,
+        WEEKDAY_KEYS[date.weekday().num_days_from_monday() as usize],
+    )
+}
+
+fn totals_text(rx: u64, tx: u64) -> String {
+    // 分两行显示，三列布局下窄窗口也不会被省略。
+    format!("↓ {}\n↑ {}", format_bytes(rx), format_bytes(tx))
+}
 
 fn split_csv(text: &str) -> Vec<String> {
     text.split(',')
@@ -112,6 +148,13 @@ struct AppState {
     dirty: Cell<bool>,
     loading: Cell<bool>,
     connected: Cell<bool>,
+    history_visible: Cell<bool>,
+    history_loading: Cell<bool>,
+    history_scope: Cell<SummaryScope>,
+    history_anchor: RefCell<NaiveDate>,
+    history_month: RefCell<NaiveDate>,
+    history_month_days: RefCell<Vec<DailyTrafficDayView>>,
+    history_intent: async_channel::Sender<HistoryIntent>,
     pending_language_reopen_hint: Cell<bool>,
 
     banner: adw::Banner,
@@ -146,6 +189,28 @@ struct AppState {
     alerts_box: gtk::ListBox,
 
     // History
+    history_today_button: gtk::ToggleButton,
+    history_week_button: gtk::ToggleButton,
+    history_month_button: gtk::ToggleButton,
+    history_cards_updating: Cell<bool>,
+    history_today_value: gtk::Label,
+    history_week_value: gtk::Label,
+    history_month_value: gtk::Label,
+    history_today_meta: gtk::Label,
+    history_week_meta: gtk::Label,
+    history_month_meta: gtk::Label,
+    history_refresh: gtk::Button,
+    history_status: adw::ActionRow,
+    history_spinner: gtk::Spinner,
+    history_month_label: gtk::Label,
+    history_prev: gtk::Button,
+    history_next: gtk::Button,
+    history_today: gtk::Button,
+    history_calendar: gtk::Grid,
+    history_breakdown_group: adw::PreferencesGroup,
+    history_period_row: adw::ActionRow,
+    history_breakdown_box: gtk::ListBox,
+    history_interface_box: gtk::ListBox,
     retention_days: adw::SpinRow,
     timezone: adw::EntryRow,
 
@@ -170,6 +235,9 @@ impl AppState {
             ClientEvent::Connected => {
                 self.connected.set(true);
                 self.set_connected_ui(true, "");
+                if self.history_visible.get() {
+                    self.refresh_history();
+                }
             }
             ClientEvent::Disconnected(reason) => {
                 self.connected.set(false);
@@ -187,6 +255,12 @@ impl AppState {
             }
             ClientEvent::CollectorStatus(map) => {
                 self.rebuild_collector_status(&map);
+            }
+            ClientEvent::TrafficOverview(result) => {
+                self.handle_traffic_overview(result);
+            }
+            ClientEvent::TrafficRange(scope, anchor, result) => {
+                self.handle_traffic_range(scope, anchor, result);
             }
             ClientEvent::UpdateResult(result) => match result {
                 Ok(()) => {
@@ -212,6 +286,25 @@ impl AppState {
         for widget in &self.editable {
             widget.set_sensitive(connected);
         }
+        for button in [
+            &self.history_today_button,
+            &self.history_week_button,
+            &self.history_month_button,
+        ] {
+            button.set_sensitive(connected);
+        }
+        for button in [&self.history_prev, &self.history_today] {
+            button.set_sensitive(connected);
+        }
+        self.update_month_nav();
+        if !connected {
+            self.history_loading.set(false);
+            self.history_spinner.stop();
+            self.history_spinner.set_visible(false);
+            self.history_status.set_visible(false);
+        }
+        self.history_refresh
+            .set_sensitive(connected && !self.history_loading.get());
         if connected {
             self.banner.set_revealed(false);
         } else {
@@ -227,6 +320,472 @@ impl AppState {
     fn show_toast(&self, message: &str) {
         let toast = adw::Toast::new(message);
         self.toast_overlay.add_toast(toast);
+    }
+
+    fn refresh_history(&self) {
+        if !self.connected.get() {
+            return;
+        }
+        self.client.query_traffic_overview();
+        match self.history_scope.get() {
+            SummaryScope::Month => self.request_range(),
+            _ => {
+                self.request_month();
+                self.request_range();
+            }
+        }
+    }
+
+    fn request_month(&self) {
+        if !self.connected.get() {
+            return;
+        }
+        let anchor = self.history_month.borrow().format("%Y-%m").to_string();
+        self.client.query_traffic_range("month", &anchor);
+    }
+
+    fn request_range(&self) {
+        if !self.connected.get() {
+            return;
+        }
+        let scope = self.history_scope.get();
+        let anchor = self.anchor_string(scope);
+        self.history_loading.set(true);
+        self.history_refresh.set_sensitive(false);
+        self.history_status
+            .set_title(tr(self.lang, "settings.history.loading"));
+        self.history_status.set_visible(true);
+        self.history_spinner.set_visible(true);
+        self.history_spinner.start();
+        self.client.query_traffic_range(scope.as_str(), &anchor);
+    }
+
+    fn anchor_string(&self, scope: SummaryScope) -> String {
+        match scope {
+            SummaryScope::Month => self.history_month.borrow().format("%Y-%m").to_string(),
+            _ => self.history_anchor.borrow().format("%Y-%m-%d").to_string(),
+        }
+    }
+
+    fn handle_history_intent(&self, intent: HistoryIntent) {
+        if !self.connected.get() {
+            return;
+        }
+        match intent {
+            HistoryIntent::SelectDay(date) => self.select_day(date),
+            HistoryIntent::SelectWeek(date) => self.select_week(date),
+        }
+    }
+
+    fn select_day(&self, date: NaiveDate) {
+        let changed = self.focus_month(date);
+        self.history_scope.set(SummaryScope::Day);
+        self.history_anchor.replace(date);
+        self.rebuild_calendar();
+        if changed {
+            self.request_month();
+        }
+        self.request_range();
+    }
+
+    fn select_week(&self, date: NaiveDate) {
+        let changed = self.focus_month(date);
+        self.history_scope.set(SummaryScope::Week);
+        self.history_anchor.replace(date);
+        self.rebuild_calendar();
+        if changed {
+            self.request_month();
+        }
+        self.request_range();
+    }
+
+    fn select_scope(&self, scope: SummaryScope) {
+        let today = Local::now().date_naive();
+        let changed = self.focus_month(today);
+        self.history_scope.set(scope);
+        self.history_anchor.replace(today);
+        self.rebuild_calendar();
+        if changed && scope != SummaryScope::Month {
+            self.request_month();
+        }
+        self.request_range();
+    }
+
+    /// 显示月份跟随选中日期，返回是否发生了切月。
+    fn focus_month(&self, date: NaiveDate) -> bool {
+        let first = month_first(date);
+        if *self.history_month.borrow() == first {
+            return false;
+        }
+        self.history_month.replace(first);
+        self.history_month_days.borrow_mut().clear();
+        true
+    }
+
+    fn shift_current_month(&self, delta: i32) {
+        let current = month_first(Local::now().date_naive());
+        let next = shift_month(*self.history_month.borrow(), delta);
+        if next > current {
+            return;
+        }
+        self.history_month.replace(next);
+        self.history_month_days.borrow_mut().clear();
+        self.history_scope.set(SummaryScope::Month);
+        self.history_anchor.replace(next);
+        self.rebuild_calendar();
+        self.request_range();
+    }
+
+    fn go_to_today(&self) {
+        let today = Local::now().date_naive();
+        self.history_month.replace(month_first(today));
+        self.history_month_days.borrow_mut().clear();
+        self.history_scope.set(SummaryScope::Day);
+        self.history_anchor.replace(today);
+        self.rebuild_calendar();
+        self.request_month();
+        self.request_range();
+    }
+
+    fn update_month_nav(&self) {
+        let current = month_first(Local::now().date_naive());
+        self.history_next
+            .set_sensitive(self.connected.get() && *self.history_month.borrow() < current);
+    }
+
+    fn handle_traffic_overview(&self, result: Result<TrafficOverviewView, String>) {
+        if let Ok(overview) = result {
+            self.render_overview(&overview);
+        }
+    }
+
+    fn handle_traffic_range(
+        &self,
+        scope: String,
+        anchor: String,
+        result: Result<TrafficRangeView, String>,
+    ) {
+        if !self.connected.get() {
+            return;
+        }
+        if scope == "month" {
+            let displayed = self.history_month.borrow().format("%Y-%m").to_string();
+            if anchor != displayed {
+                return;
+            }
+            match result {
+                Ok(range) => {
+                    self.history_month_days.replace(range.days.clone());
+                    if self.history_scope.get() == SummaryScope::Month {
+                        self.finish_range(&range);
+                    }
+                    self.rebuild_calendar();
+                }
+                Err(reason) => {
+                    if self.history_scope.get() == SummaryScope::Month {
+                        self.finish_range_error(&reason);
+                    }
+                }
+            }
+            return;
+        }
+        if scope != self.history_scope.get().as_str()
+            || anchor != self.anchor_string(self.history_scope.get())
+        {
+            return;
+        }
+        match result {
+            Ok(range) => self.finish_range(&range),
+            Err(reason) => self.finish_range_error(&reason),
+        }
+    }
+
+    fn finish_range(&self, range: &TrafficRangeView) {
+        self.history_loading.set(false);
+        self.history_refresh.set_sensitive(true);
+        self.history_spinner.stop();
+        self.history_spinner.set_visible(false);
+        self.history_status.set_visible(false);
+        self.render_range(range);
+    }
+
+    fn finish_range_error(&self, reason: &str) {
+        self.history_loading.set(false);
+        self.history_refresh.set_sensitive(true);
+        self.history_spinner.stop();
+        self.history_spinner.set_visible(false);
+        self.history_refresh
+            .set_label(tr(self.lang, "settings.history.retry"));
+        self.history_status.set_title(&trf(
+            self.lang,
+            "settings.history.error",
+            &[("reason", reason)],
+        ));
+        self.history_status.set_visible(true);
+    }
+
+    fn render_overview(&self, overview: &TrafficOverviewView) {
+        self.history_today_value
+            .set_text(&totals_text(overview.today.rx, overview.today.tx));
+        self.history_week_value
+            .set_text(&totals_text(overview.week.rx, overview.week.tx));
+        self.history_month_value
+            .set_text(&totals_text(overview.month.rx, overview.month.tx));
+        self.history_today_meta
+            .set_text(&period_meta(&overview.today));
+        self.history_week_meta
+            .set_text(&period_meta(&overview.week));
+        self.history_month_meta
+            .set_text(&period_meta(&overview.month));
+        self.update_card_selection();
+    }
+
+    fn update_card_selection(&self) {
+        let scope = self.history_scope.get();
+        self.history_cards_updating.set(true);
+        self.history_today_button
+            .set_active(scope == SummaryScope::Day);
+        self.history_week_button
+            .set_active(scope == SummaryScope::Week);
+        self.history_month_button
+            .set_active(scope == SummaryScope::Month);
+        self.history_cards_updating.set(false);
+    }
+
+    fn render_range(&self, range: &TrafficRangeView) {
+        let scope = self.history_scope.get();
+        self.update_card_selection();
+        let start = parse_date(&range.start).unwrap_or_else(|| Local::now().date_naive());
+        let (group_title, period_title) = match scope {
+            SummaryScope::Day => (
+                tr(self.lang, "settings.history.days.group"),
+                trf(
+                    self.lang,
+                    "settings.history.day_label",
+                    &[
+                        ("date", &range.start),
+                        ("weekday", weekday_label(self.lang, start)),
+                    ],
+                ),
+            ),
+            SummaryScope::Week => {
+                let week = start.iso_week().week().to_string();
+                (
+                    tr(self.lang, "settings.history.days.group"),
+                    trf(
+                        self.lang,
+                        "settings.history.week_label",
+                        &[
+                            ("week", &week),
+                            ("start", &range.start),
+                            ("end", &range.end),
+                        ],
+                    ),
+                )
+            }
+            SummaryScope::Month => {
+                let year = start.year().to_string();
+                let month = start.month().to_string();
+                (
+                    tr(self.lang, "settings.history.weeks.group"),
+                    trf(
+                        self.lang,
+                        "settings.history.month_label",
+                        &[("year", &year), ("month", &month)],
+                    ),
+                )
+            }
+        };
+        self.history_breakdown_group.set_visible(true);
+        self.history_breakdown_group.set_title(group_title);
+        self.history_period_row.set_title(&period_title);
+        let total = checked_total(range.rx, range.tx)
+            .map(format_bytes)
+            .unwrap_or_else(|| "--".into());
+        self.history_period_row.set_subtitle(&trf(
+            self.lang,
+            "settings.history.interface_details",
+            &[
+                ("download", &format_bytes(range.rx)),
+                ("upload", &format_bytes(range.tx)),
+                ("total", &total),
+            ],
+        ));
+        self.rebuild_breakdown(range);
+        self.rebuild_interfaces(range);
+    }
+
+    fn rebuild_breakdown(&self, range: &TrafficRangeView) {
+        while let Some(child) = self.history_breakdown_box.first_child() {
+            self.history_breakdown_box.remove(&child);
+        }
+        let start = parse_date(&range.start).unwrap_or_else(|| Local::now().date_naive());
+        let end = parse_date(&range.end).unwrap_or(start);
+        let cells = fill_days(start, end, &range.days);
+        match self.history_scope.get() {
+            SummaryScope::Day => self.history_breakdown_box.set_visible(false),
+            SummaryScope::Week => {
+                self.history_breakdown_box.set_visible(true);
+                for cell in &cells {
+                    self.history_breakdown_box.append(&self.day_row(cell));
+                }
+            }
+            SummaryScope::Month => {
+                self.history_breakdown_box.set_visible(true);
+                for week in month_weeks(start, &cells) {
+                    self.history_breakdown_box.append(&self.week_row(&week));
+                }
+            }
+        }
+    }
+
+    fn day_row(&self, cell: &DayCell) -> adw::ActionRow {
+        let row = adw::ActionRow::new();
+        let date = cell.date.format("%Y-%m-%d").to_string();
+        row.set_title(&trf(
+            self.lang,
+            "settings.history.day_label",
+            &[
+                ("date", &date),
+                ("weekday", weekday_label(self.lang, cell.date)),
+            ],
+        ));
+        row.set_subtitle(&interface_details_text(self.lang, cell.rx, cell.tx));
+        row.set_activatable(true);
+        let intent = self.history_intent.clone();
+        let date = cell.date;
+        row.connect_activated(move |_| {
+            let _ = intent.try_send(HistoryIntent::SelectDay(date));
+        });
+        row
+    }
+
+    fn week_row(&self, week: &WeekBucket) -> adw::ActionRow {
+        let row = adw::ActionRow::new();
+        let week_no = week.iso_week().to_string();
+        let start = week.start.format("%Y-%m-%d").to_string();
+        let end = week.end.format("%Y-%m-%d").to_string();
+        row.set_title(&trf(
+            self.lang,
+            "settings.history.week_label",
+            &[("week", &week_no), ("start", &start), ("end", &end)],
+        ));
+        row.set_subtitle(&interface_details_text(self.lang, week.rx, week.tx));
+        row.set_activatable(true);
+        let intent = self.history_intent.clone();
+        let date = week.start;
+        row.connect_activated(move |_| {
+            let _ = intent.try_send(HistoryIntent::SelectWeek(date));
+        });
+        row
+    }
+
+    fn rebuild_interfaces(&self, range: &TrafficRangeView) {
+        while let Some(child) = self.history_interface_box.first_child() {
+            self.history_interface_box.remove(&child);
+        }
+        if range.interfaces.is_empty() {
+            let row = adw::ActionRow::new();
+            row.set_title(tr(self.lang, "settings.history.empty"));
+            self.history_interface_box.append(&row);
+            return;
+        }
+        let mut interfaces = range.interfaces.clone();
+        interfaces.sort_by_key(|iface| std::cmp::Reverse(iface.rx.saturating_add(iface.tx)));
+        for interface in interfaces {
+            let row = adw::ActionRow::new();
+            row.set_title(&interface.name);
+            row.set_subtitle(&interface_details_text(
+                self.lang,
+                interface.rx,
+                interface.tx,
+            ));
+            self.history_interface_box.append(&row);
+        }
+    }
+
+    fn rebuild_calendar(&self) {
+        while let Some(child) = self.history_calendar.first_child() {
+            self.history_calendar.remove(&child);
+        }
+        let first = *self.history_month.borrow();
+        let year = first.year().to_string();
+        let month = first.month().to_string();
+        self.history_month_label.set_text(&trf(
+            self.lang,
+            "settings.history.month_label",
+            &[("year", &year), ("month", &month)],
+        ));
+        self.update_month_nav();
+        let cells = fill_days(first, month_last(first), &self.history_month_days.borrow());
+        let calendar = calendar_month(first, &cells);
+        let max = cells
+            .iter()
+            .map(|cell| cell.rx.max(cell.tx))
+            .max()
+            .unwrap_or(0);
+        for (index, cell) in
+            (i32::try_from(calendar.leading_blanks).unwrap_or(0)..).zip(calendar.days.iter())
+        {
+            self.history_calendar
+                .attach(&self.day_button(cell, max), index % 7, index / 7, 1, 1);
+        }
+    }
+
+    fn day_button(&self, cell: &DayCell, max: u64) -> gtk::Button {
+        let button = gtk::Button::new();
+        button.add_css_class("flat");
+        button.set_hexpand(true);
+        button.set_size_request(56, 72);
+        let selected = *self.history_anchor.borrow() == cell.date
+            && self.history_scope.get() != SummaryScope::Month;
+        if selected {
+            button.add_css_class("history-card-selected");
+        }
+        let date = cell.date.format("%Y-%m-%d").to_string();
+        button.set_tooltip_text(Some(&trf(
+            self.lang,
+            "settings.history.day_label",
+            &[
+                ("date", &date),
+                ("weekday", weekday_label(self.lang, cell.date)),
+            ],
+        )));
+
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        content.set_margin_top(6);
+        content.set_margin_bottom(6);
+        content.set_margin_start(6);
+        content.set_margin_end(6);
+        let day_number = gtk::Label::new(Some(&cell.date.day().to_string()));
+        day_number.add_css_class("caption");
+        day_number.set_xalign(0.0);
+        let download = gtk::Label::new(Some(&value_or_dash(cell.rx)));
+        download.add_css_class("caption");
+        download.set_xalign(0.0);
+        download.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        download.set_tooltip_text(Some(&format!("↓ {}", format_bytes(cell.rx))));
+        let upload = gtk::Label::new(Some(&value_or_dash(cell.tx)));
+        upload.add_css_class("caption");
+        upload.set_xalign(0.0);
+        upload.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        upload.set_tooltip_text(Some(&format!("↑ {}", format_bytes(cell.tx))));
+        content.append(&day_number);
+        content.append(&download);
+        content.append(&upload);
+        // 无数据的日期不画空条，避免成排灰条干扰阅读。
+        if max > 0 && (cell.rx > 0 || cell.tx > 0) {
+            content.append(&mini_bar(bar_fraction(cell.rx, max)));
+            content.append(&mini_bar(bar_fraction(cell.tx, max)));
+        }
+        button.set_child(Some(&content));
+
+        let intent = self.history_intent.clone();
+        let date = cell.date;
+        button.connect_clicked(move |_| {
+            let _ = intent.try_send(HistoryIntent::SelectDay(date));
+        });
+        button
     }
 
     /// 把配置快照填入控件；期间禁止标记 dirty。
@@ -471,6 +1030,20 @@ fn on_activate(app: &adw::Application) {
         .and_then(|store| store.load().ok())
         .unwrap_or_default();
     let lang = i18n::resolve(&initial_config.language);
+    // 选中卡片用描边而非 suggested-action，避免浅色主题下文字被染白。
+    if let Some(display) = gtk::gdk::Display::default() {
+        let provider = gtk::CssProvider::new();
+        provider.load_from_string(
+            ".history-card-selected { box-shadow: inset 0 0 0 2px #3584e4; \
+             background-color: alpha(#3584e4, 0.10); }",
+        );
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+
     let window = adw::ApplicationWindow::new(app);
     window.set_title(Some(tr(lang, "settings.window_title")));
     window.set_default_size(760, 600);
@@ -596,6 +1169,141 @@ fn on_activate(app: &adw::Application) {
     let timezone = adw::EntryRow::new();
     timezone.set_title(tr(lang, "settings.history.timezone.title"));
 
+    let make_history_card = |title: &str| {
+        let button = gtk::ToggleButton::new();
+        button.set_hexpand(true);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        content.set_margin_top(10);
+        content.set_margin_bottom(10);
+        content.set_margin_start(12);
+        content.set_margin_end(12);
+        let title_label = gtk::Label::new(Some(title));
+        title_label.add_css_class("dim-label");
+        title_label.add_css_class("caption");
+        title_label.set_xalign(0.0);
+        title_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        // 三列等宽时单行放不下 title-3，用 heading 字号并允许日期换行。
+        let value_label = gtk::Label::new(Some("↓ --\n↑ --"));
+        value_label.add_css_class("heading");
+        value_label.set_xalign(0.0);
+        value_label.set_wrap(true);
+        let meta_label = gtk::Label::new(Some("--"));
+        meta_label.add_css_class("dim-label");
+        meta_label.add_css_class("caption");
+        meta_label.set_xalign(0.0);
+        meta_label.set_wrap(true);
+        content.append(&title_label);
+        content.append(&value_label);
+        content.append(&meta_label);
+        button.set_child(Some(&content));
+        (button, value_label, meta_label)
+    };
+    let (history_today_button, history_today_value, history_today_meta) =
+        make_history_card(tr(lang, "settings.history.range.today"));
+    let (history_week_button, history_week_value, history_week_meta) =
+        make_history_card(tr(lang, "settings.history.range.week"));
+    let (history_month_button, history_month_value, history_month_meta) =
+        make_history_card(tr(lang, "settings.history.range.month"));
+    // 分组后按单选按钮工作，选中态由主题绘制，避免浅色主题下文字对比度不足。
+    history_week_button.set_group(Some(&history_today_button));
+    history_month_button.set_group(Some(&history_today_button));
+    // 三列等宽，随窗口宽度自适应伸展。
+    let history_cards = gtk::Grid::new();
+    history_cards.set_column_homogeneous(true);
+    history_cards.set_column_spacing(12);
+    history_cards.set_margin_top(12);
+    history_cards.set_margin_bottom(12);
+    history_cards.set_margin_start(12);
+    history_cards.set_margin_end(12);
+    for (column, button) in [
+        &history_today_button,
+        &history_week_button,
+        &history_month_button,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        history_cards.attach(button, column as i32, 0, 1, 1);
+    }
+
+    let history_refresh = gtk::Button::with_label(tr(lang, "settings.history.refresh"));
+    history_refresh.add_css_class("flat");
+    history_refresh.set_valign(gtk::Align::Center);
+
+    let history_status = adw::ActionRow::new();
+    history_status.set_visible(false);
+    let history_spinner = gtk::Spinner::new();
+    history_spinner.set_visible(false);
+    history_status.add_prefix(&history_spinner);
+
+    let history_month_label = gtk::Label::new(None);
+    history_month_label.add_css_class("title-4");
+    history_month_label.set_hexpand(true);
+    history_month_label.set_xalign(0.0);
+    let history_prev = gtk::Button::from_icon_name("go-previous-symbolic");
+    history_prev.add_css_class("flat");
+    history_prev.set_tooltip_text(Some(tr(lang, "settings.history.prev_month")));
+    let history_next = gtk::Button::from_icon_name("go-next-symbolic");
+    history_next.add_css_class("flat");
+    history_next.set_tooltip_text(Some(tr(lang, "settings.history.next_month")));
+    let history_today = gtk::Button::with_label(tr(lang, "settings.history.today_button"));
+    history_today.add_css_class("flat");
+
+    let history_nav = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    history_nav.set_hexpand(true);
+    history_nav.set_margin_top(6);
+    history_nav.set_margin_start(12);
+    history_nav.set_margin_end(12);
+    history_nav.append(&history_prev);
+    history_nav.append(&history_month_label);
+    history_nav.append(&history_next);
+    history_nav.append(&history_today);
+    history_nav.append(&history_refresh);
+
+    let weekday_header = gtk::Grid::new();
+    weekday_header.set_hexpand(true);
+    weekday_header.set_column_homogeneous(true);
+    weekday_header.set_column_spacing(4);
+    weekday_header.set_margin_top(6);
+    weekday_header.set_margin_start(12);
+    weekday_header.set_margin_end(12);
+    for (index, key) in WEEKDAY_KEYS.iter().enumerate() {
+        let label = gtk::Label::new(Some(tr(lang, key)));
+        label.add_css_class("dim-label");
+        label.add_css_class("caption");
+        weekday_header.attach(&label, index as i32, 0, 1, 1);
+    }
+
+    let history_calendar = gtk::Grid::new();
+    history_calendar.set_hexpand(true);
+    history_calendar.set_column_homogeneous(true);
+    history_calendar.set_valign(gtk::Align::Start);
+    history_calendar.set_column_spacing(4);
+    history_calendar.set_row_spacing(4);
+    history_calendar.set_margin_top(6);
+    history_calendar.set_margin_bottom(12);
+    history_calendar.set_margin_start(12);
+    history_calendar.set_margin_end(12);
+
+    let history_legend = gtk::Label::new(Some(tr(lang, "settings.history.legend")));
+    history_legend.add_css_class("dim-label");
+    history_legend.add_css_class("caption");
+    history_legend.set_xalign(0.0);
+    history_legend.set_margin_start(12);
+    history_legend.set_margin_end(12);
+    history_legend.set_margin_bottom(6);
+
+    let history_breakdown_group = adw::PreferencesGroup::new();
+    history_breakdown_group.set_visible(false);
+    let history_period_row = adw::ActionRow::new();
+    history_breakdown_group.add(&history_period_row);
+    let history_breakdown_box = gtk::ListBox::new();
+    history_breakdown_box.add_css_class("boxed-list");
+    history_breakdown_group.add(&history_breakdown_box);
+
+    let history_interface_box = gtk::ListBox::new();
+    history_interface_box.add_css_class("boxed-list");
+
     let plugins_enabled = adw::SwitchRow::new();
     plugins_enabled.set_title(tr(lang, "settings.advanced.plugins_enabled.title"));
     plugins_enabled.set_subtitle(tr(lang, "settings.advanced.plugins_enabled.subtitle"));
@@ -687,13 +1395,36 @@ fn on_activate(app: &adw::Application) {
         tr(lang, "settings.alerts.page"),
     );
 
-    let history = adw::PreferencesPage::new();
-    history.set_title(tr(lang, "settings.history.page"));
-    history.set_icon_name(Some("document-open-recent-symbolic"));
-    let g_history = adw::PreferencesGroup::new();
-    g_history.add(&retention_days);
-    g_history.add(&timezone);
-    history.add(&g_history);
+    // 不用 AdwPreferencesPage：它会把内容收窄到约 600，宽窗口下无法自适应。
+    let history = gtk::Box::new(gtk::Orientation::Vertical, 24);
+    history.set_margin_top(24);
+    history.set_margin_bottom(24);
+    history.set_margin_start(18);
+    history.set_margin_end(18);
+    history.set_valign(gtk::Align::Start);
+    let g_history_stats = adw::PreferencesGroup::new();
+    g_history_stats.set_title(tr(lang, "settings.history.summary.group"));
+    g_history_stats.set_description(Some(tr(lang, "settings.history.overview_hint")));
+    g_history_stats.add(&history_cards);
+    history.append(&g_history_stats);
+    let g_history_calendar = adw::PreferencesGroup::new();
+    g_history_calendar.set_title(tr(lang, "settings.history.calendar.group"));
+    g_history_calendar.add(&history_nav);
+    g_history_calendar.add(&weekday_header);
+    g_history_calendar.add(&history_calendar);
+    g_history_calendar.add(&history_legend);
+    g_history_calendar.add(&history_status);
+    history.append(&g_history_calendar);
+    history.append(&history_breakdown_group);
+    let g_history_interfaces = adw::PreferencesGroup::new();
+    g_history_interfaces.set_title(tr(lang, "settings.history.interfaces.group"));
+    g_history_interfaces.add(&history_interface_box);
+    history.append(&g_history_interfaces);
+    let g_history_storage = adw::PreferencesGroup::new();
+    g_history_storage.set_title(tr(lang, "settings.history.storage.group"));
+    g_history_storage.add(&retention_days);
+    g_history_storage.add(&timezone);
+    history.append(&g_history_storage);
     stack.add_titled(
         &page_scroll(&history),
         Some("history"),
@@ -798,6 +1529,9 @@ fn on_activate(app: &adw::Application) {
     // ---- 状态与 D-Bus ----
     let (event_tx, event_rx) = async_channel::unbounded::<ClientEvent>();
     let client = DaemonClient::start(event_tx);
+    let (history_intent, history_intent_rx) = async_channel::unbounded::<HistoryIntent>();
+    let today = Local::now().date_naive();
+    let initial_month = month_first(today);
     let state = Rc::new(RefCell::new(AppState {
         client,
         config: RefCell::new(UiConfig::default()),
@@ -805,6 +1539,14 @@ fn on_activate(app: &adw::Application) {
         dirty: Cell::new(false),
         loading: Cell::new(false),
         connected: Cell::new(false),
+        history_visible: Cell::new(false),
+        history_loading: Cell::new(false),
+        history_scope: Cell::new(SummaryScope::Day),
+        history_cards_updating: Cell::new(false),
+        history_anchor: RefCell::new(today),
+        history_month: RefCell::new(initial_month),
+        history_month_days: RefCell::new(Vec::new()),
+        history_intent: history_intent.clone(),
         pending_language_reopen_hint: Cell::new(false),
         banner: banner.clone(),
         toast_overlay: toast_overlay.clone(),
@@ -828,6 +1570,27 @@ fn on_activate(app: &adw::Application) {
         overlay_skin: overlay_skin.clone(),
         overlay_items_box: overlay_items_box.clone(),
         alerts_box: alerts_box.clone(),
+        history_today_button: history_today_button.clone(),
+        history_week_button: history_week_button.clone(),
+        history_month_button: history_month_button.clone(),
+        history_today_value: history_today_value.clone(),
+        history_week_value: history_week_value.clone(),
+        history_month_value: history_month_value.clone(),
+        history_today_meta: history_today_meta.clone(),
+        history_week_meta: history_week_meta.clone(),
+        history_month_meta: history_month_meta.clone(),
+        history_refresh: history_refresh.clone(),
+        history_status: history_status.clone(),
+        history_spinner: history_spinner.clone(),
+        history_month_label: history_month_label.clone(),
+        history_prev: history_prev.clone(),
+        history_next: history_next.clone(),
+        history_today: history_today.clone(),
+        history_calendar: history_calendar.clone(),
+        history_breakdown_group: history_breakdown_group.clone(),
+        history_period_row: history_period_row.clone(),
+        history_breakdown_box: history_breakdown_box.clone(),
+        history_interface_box: history_interface_box.clone(),
         retention_days: retention_days.clone(),
         timezone: timezone.clone(),
         plugins_enabled: plugins_enabled.clone(),
@@ -839,6 +1602,22 @@ fn on_activate(app: &adw::Application) {
     // 初始即禁用，等待 Connected 事件。
     for widget in &editable {
         widget.set_sensitive(false);
+    }
+    state.borrow().update_card_selection();
+    for button in [
+        &history_today_button,
+        &history_week_button,
+        &history_month_button,
+    ] {
+        button.set_sensitive(false);
+    }
+    for button in [
+        &history_prev,
+        &history_next,
+        &history_today,
+        &history_refresh,
+    ] {
+        button.set_sensitive(false);
     }
 
     // 事件派发到主线程。
@@ -889,6 +1668,73 @@ fn on_activate(app: &adw::Application) {
         });
     }
 
+    // 日历与周列表的动态控件通过频道回传交互，避免闭包持有整个状态。
+    {
+        let state = state.clone();
+        glib::MainContext::default().spawn_local(async move {
+            while let Ok(intent) = history_intent_rx.recv().await {
+                state.borrow().handle_history_intent(intent);
+            }
+        });
+    }
+
+    // 历史页只在可见时查询；粒度切换和手动刷新共用同一路径。
+    {
+        let state = state.clone();
+        stack.connect_visible_child_notify(move |stack| {
+            let visible = stack.visible_child_name().as_deref() == Some("history");
+            let state = state.borrow();
+            state.history_visible.set(visible);
+            if visible {
+                state.refresh_history();
+            }
+        });
+    }
+    for (button, scope) in [
+        (history_today_button.clone(), SummaryScope::Day),
+        (history_week_button.clone(), SummaryScope::Week),
+        (history_month_button.clone(), SummaryScope::Month),
+    ] {
+        let state = state.clone();
+        button.connect_toggled(move |button| {
+            if !button.is_active() {
+                return;
+            }
+            let st = state.borrow();
+            if st.history_cards_updating.get() || !st.history_visible.get() {
+                return;
+            }
+            st.select_scope(scope);
+        });
+    }
+    for (button, delta) in [(history_prev.clone(), -1), (history_next.clone(), 1)] {
+        let state = state.clone();
+        button.connect_clicked(move |_| {
+            let st = state.borrow();
+            if st.history_visible.get() {
+                st.shift_current_month(delta);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        history_today.connect_clicked(move |_| {
+            let st = state.borrow();
+            if st.history_visible.get() {
+                st.go_to_today();
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        history_refresh.connect_clicked(move |_| {
+            let st = state.borrow();
+            if st.history_visible.get() {
+                st.refresh_history();
+            }
+        });
+    }
+
     // 保存按钮：一次性提交完整配置。
     {
         let state = state.clone();
@@ -917,7 +1763,7 @@ fn on_activate(app: &adw::Application) {
     window.present();
 }
 
-fn page_scroll(page: &adw::PreferencesPage) -> gtk::ScrolledWindow {
+fn page_scroll(page: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
     let scroll = gtk::ScrolledWindow::new();
     scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroll.set_child(Some(page));
@@ -935,9 +1781,89 @@ fn wire_dirty<T: glib::object::IsA<glib::Object> + Clone + 'static>(
     });
 }
 
+fn checked_total(rx: u64, tx: u64) -> Option<u64> {
+    rx.checked_add(tx)
+}
+
+fn interface_details_text(lang: Language, rx: u64, tx: u64) -> String {
+    let total = checked_total(rx, tx)
+        .map(format_bytes)
+        .unwrap_or_else(|| "--".into());
+    trf(
+        lang,
+        "settings.history.interface_details",
+        &[
+            ("download", &format_bytes(rx)),
+            ("upload", &format_bytes(tx)),
+            ("total", &total),
+        ],
+    )
+}
+
+fn period_meta(total: &PeriodTotalView) -> String {
+    if total.start == total.end {
+        total.start.clone()
+    } else {
+        format!("{} ~ {}", total.start, total.end)
+    }
+}
+
+fn value_or_dash(value: u64) -> String {
+    if value == 0 {
+        "—".into()
+    } else {
+        format_bytes(value)
+    }
+}
+
+fn mini_bar(fraction: f64) -> gtk::DrawingArea {
+    let area = gtk::DrawingArea::new();
+    area.set_content_height(3);
+    area.set_hexpand(true);
+    area.set_margin_top(1);
+    // 不用 ProgressBar：它自带约 150px 的最小宽度，7 列会把日历撑到 1300+。
+    area.set_draw_func(move |_, context, width, height| {
+        context.set_source_rgba(0.21, 0.52, 0.89, 0.9);
+        context.rectangle(0.0, 0.0, f64::from(width) * fraction, f64::from(height));
+        let _ = context.fill();
+    });
+    area
+}
+
 #[cfg(test)]
 mod tests {
-    use super::interface_value;
+    use super::{checked_total, interface_value, period_meta, value_or_dash};
+    use crate::dbus::PeriodTotalView;
+
+    #[test]
+    fn history_total_uses_checked_addition() {
+        assert_eq!(checked_total(1024, 512), Some(1536));
+        assert_eq!(checked_total(u64::MAX, 1), None);
+    }
+
+    #[test]
+    fn zero_traffic_renders_as_dash_instead_of_zero_bytes() {
+        assert_eq!(value_or_dash(0), "—");
+        assert_ne!(value_or_dash(1024), "—");
+    }
+
+    #[test]
+    fn single_day_period_meta_does_not_repeat_the_date() {
+        let total = PeriodTotalView {
+            start: "2026-11-29".into(),
+            end: "2026-11-29".into(),
+            rx: 0,
+            tx: 0,
+        };
+        assert_eq!(period_meta(&total), "2026-11-29");
+        let week = PeriodTotalView {
+            start: "2026-11-23".into(),
+            end: "2026-11-29".into(),
+            rx: 0,
+            tx: 0,
+        };
+        assert_eq!(period_meta(&week), "2026-11-23 ~ 2026-11-29");
+    }
 
     #[test]
     fn auto_interface_maps_to_empty_string() {

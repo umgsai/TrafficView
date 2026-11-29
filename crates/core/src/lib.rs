@@ -40,6 +40,43 @@ pub struct TrafficSummary {
     pub interfaces: Vec<InterfaceTraffic>,
 }
 
+/// 单日流量；`date` 为历史时区下的 `YYYY-MM-DD`。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DailyTrafficDay {
+    pub date: String,
+    pub rx: u64,
+    pub tx: u64,
+}
+
+/// 任意日期闭区间（日/周/月）的逐日与按网卡明细。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RangeTraffic {
+    pub scope: String,
+    pub start: String,
+    pub end: String,
+    pub rx: u64,
+    pub tx: u64,
+    pub days: Vec<DailyTrafficDay>,
+    pub interfaces: Vec<InterfaceTraffic>,
+}
+
+/// 一个统计周期的合计；`start`/`end` 为闭区间。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeriodTotal {
+    pub start: String,
+    pub end: String,
+    pub rx: u64,
+    pub tx: u64,
+}
+
+/// 今日/本周/本月合计，始终相对于「现在」。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrafficOverview {
+    pub today: PeriodTotal,
+    pub week: PeriodTotal,
+    pub month: PeriodTotal,
+}
+
 /// 告警状态机事件；`active=false` 表示恢复。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AlertEvent {

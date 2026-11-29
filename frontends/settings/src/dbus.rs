@@ -15,6 +15,46 @@ use zbus::{Connection, Proxy};
 
 use crate::config_model::{from_dbus, to_update_dbus, UiConfig};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterfaceTrafficView {
+    pub name: String,
+    pub rx: u64,
+    pub tx: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DailyTrafficDayView {
+    pub date: String,
+    pub rx: u64,
+    pub tx: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeriodTotalView {
+    pub start: String,
+    pub end: String,
+    pub rx: u64,
+    pub tx: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrafficOverviewView {
+    pub today: PeriodTotalView,
+    pub week: PeriodTotalView,
+    pub month: PeriodTotalView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrafficRangeView {
+    pub scope: String,
+    pub start: String,
+    pub end: String,
+    pub rx: u64,
+    pub tx: u64,
+    pub days: Vec<DailyTrafficDayView>,
+    pub interfaces: Vec<InterfaceTrafficView>,
+}
+
 pub const BUS_NAME: &str = "com.trafficview.Daemon1";
 pub const PATH: &str = "/com/trafficview/Daemon1";
 pub const INTERFACE: &str = "com.trafficview.Daemon1";
@@ -23,6 +63,10 @@ pub const INTERFACE: &str = "com.trafficview.Daemon1";
 pub enum DbusCommand {
     /// 重新拉取配置与采集器状态。
     Refresh,
+    /// 查询今日/本周/本月合计。
+    QueryTrafficOverview,
+    /// 查询日/周/月区间的逐日与按网卡明细。
+    QueryTrafficRange(String, String),
     /// 提交一次完整的 `UpdateConfig`。
     UpdateConfig(HashMap<String, OwnedValue>),
     /// 退出 worker 线程。
@@ -38,6 +82,9 @@ pub enum ClientEvent {
     Config(UiConfig),
     Interfaces(Vec<String>),
     CollectorStatus(HashMap<String, OwnedValue>),
+    TrafficOverview(Result<TrafficOverviewView, String>),
+    /// 区间查询结果附带请求参数，供 UI 丢弃迟到响应。
+    TrafficRange(String, String, Result<TrafficRangeView, String>),
     /// `UpdateConfig` 的结果：成功为空，失败为 daemon 返回的可展示原因。
     UpdateResult(Result<(), String>),
 }
@@ -74,6 +121,17 @@ impl DaemonClient {
 
     pub fn refresh(&self) {
         let _ = self.command_tx.try_send(DbusCommand::Refresh);
+    }
+
+    pub fn query_traffic_overview(&self) {
+        let _ = self.command_tx.try_send(DbusCommand::QueryTrafficOverview);
+    }
+
+    pub fn query_traffic_range(&self, scope: &str, anchor: &str) {
+        let _ = self.command_tx.try_send(DbusCommand::QueryTrafficRange(
+            scope.to_owned(),
+            anchor.to_owned(),
+        ));
     }
 
     pub fn update_config(&self, cfg: &UiConfig) {
@@ -188,6 +246,16 @@ async fn run_session(
                             let _ = event_tx.try_send(ClientEvent::CollectorStatus(status));
                         }
                     }
+                    Ok(DbusCommand::QueryTrafficOverview) => {
+                        let result = fetch_traffic_overview(&proxy).await;
+                        let _ = event_tx.try_send(ClientEvent::TrafficOverview(result));
+                    }
+                    Ok(DbusCommand::QueryTrafficRange(scope, anchor)) => {
+                        let result = fetch_traffic_range(&proxy, &scope, &anchor).await;
+                        let _ = event_tx.try_send(ClientEvent::TrafficRange(
+                            scope, anchor, result,
+                        ));
+                    }
                     Ok(DbusCommand::UpdateConfig(map)) => {
                         let result = update_config(&proxy, map).await;
                         let _ = event_tx.try_send(ClientEvent::UpdateResult(result));
@@ -239,10 +307,256 @@ async fn fetch_collector_status(proxy: &Proxy<'_>) -> Result<HashMap<String, Own
         .map_err(|error| format!("CollectorStatus property: {error}"))
 }
 
+async fn fetch_traffic_overview(proxy: &Proxy<'_>) -> Result<TrafficOverviewView, String> {
+    let reply = proxy
+        .call_method("GetTrafficOverview", &())
+        .await
+        .map_err(|error| format!("GetTrafficOverview failed: {error}"))?;
+    let raw = reply
+        .body()
+        .deserialize::<HashMap<String, OwnedValue>>()
+        .map_err(|error| format!("GetTrafficOverview decode: {error}"))?;
+    parse_traffic_overview(&raw)
+}
+
+async fn fetch_traffic_range(
+    proxy: &Proxy<'_>,
+    scope: &str,
+    anchor: &str,
+) -> Result<TrafficRangeView, String> {
+    let reply = proxy
+        .call_method("GetTrafficRange", &(scope, anchor))
+        .await
+        .map_err(|error| format!("GetTrafficRange failed: {error}"))?;
+    let raw = reply
+        .body()
+        .deserialize::<HashMap<String, OwnedValue>>()
+        .map_err(|error| format!("GetTrafficRange decode: {error}"))?;
+    parse_traffic_range(&raw)
+}
+
+fn clone_field(map: &HashMap<String, OwnedValue>, key: &str) -> Result<OwnedValue, String> {
+    map.get(key)
+        .ok_or_else(|| format!("history reply missing '{key}'"))?
+        .try_clone()
+        .map_err(|error| format!("history reply '{key}': {error}"))
+}
+
+fn field_string(map: &HashMap<String, OwnedValue>, key: &str) -> Result<String, String> {
+    String::try_from(clone_field(map, key)?)
+        .map_err(|error| format!("history reply '{key}': {error}"))
+}
+
+fn field_u64(map: &HashMap<String, OwnedValue>, key: &str) -> Result<u64, String> {
+    u64::try_from(clone_field(map, key)?).map_err(|error| format!("history reply '{key}': {error}"))
+}
+
+fn parse_period_total(value: OwnedValue) -> Result<PeriodTotalView, String> {
+    let map = HashMap::<String, OwnedValue>::try_from(value)
+        .map_err(|error| format!("history period: {error}"))?;
+    Ok(PeriodTotalView {
+        start: field_string(&map, "start")?,
+        end: field_string(&map, "end")?,
+        rx: field_u64(&map, "rx")?,
+        tx: field_u64(&map, "tx")?,
+    })
+}
+
+fn parse_traffic_overview(
+    raw: &HashMap<String, OwnedValue>,
+) -> Result<TrafficOverviewView, String> {
+    Ok(TrafficOverviewView {
+        today: parse_period_total(clone_field(raw, "today")?)?,
+        week: parse_period_total(clone_field(raw, "week")?)?,
+        month: parse_period_total(clone_field(raw, "month")?)?,
+    })
+}
+
+fn parse_interfaces(value: OwnedValue) -> Result<Vec<InterfaceTrafficView>, String> {
+    let entries = Vec::<OwnedValue>::try_from(value)
+        .map_err(|error| format!("history reply 'interfaces': {error}"))?;
+    let mut interfaces = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let map = HashMap::<String, OwnedValue>::try_from(entry)
+            .map_err(|error| format!("history interface: {error}"))?;
+        interfaces.push(InterfaceTrafficView {
+            name: field_string(&map, "name")?,
+            rx: field_u64(&map, "rx")?,
+            tx: field_u64(&map, "tx")?,
+        });
+    }
+    Ok(interfaces)
+}
+
+fn parse_daily_days(value: OwnedValue) -> Result<Vec<DailyTrafficDayView>, String> {
+    let entries = Vec::<OwnedValue>::try_from(value)
+        .map_err(|error| format!("history reply 'days': {error}"))?;
+    let mut days = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let map = HashMap::<String, OwnedValue>::try_from(entry)
+            .map_err(|error| format!("history day: {error}"))?;
+        days.push(DailyTrafficDayView {
+            date: field_string(&map, "date")?,
+            rx: field_u64(&map, "rx")?,
+            tx: field_u64(&map, "tx")?,
+        });
+    }
+    Ok(days)
+}
+
+fn parse_traffic_range(raw: &HashMap<String, OwnedValue>) -> Result<TrafficRangeView, String> {
+    Ok(TrafficRangeView {
+        scope: field_string(raw, "scope")?,
+        start: field_string(raw, "start")?,
+        end: field_string(raw, "end")?,
+        rx: field_u64(raw, "rx")?,
+        tx: field_u64(raw, "tx")?,
+        days: parse_daily_days(clone_field(raw, "days")?)?,
+        interfaces: parse_interfaces(clone_field(raw, "interfaces")?)?,
+    })
+}
+
 async fn update_config(proxy: &Proxy<'_>, map: HashMap<String, OwnedValue>) -> Result<(), String> {
     proxy
         .call_method("UpdateConfig", &(map,))
         .await
         .map_err(|error| format!("UpdateConfig failed: {error}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        parse_traffic_overview, parse_traffic_range, DailyTrafficDayView, InterfaceTrafficView,
+        PeriodTotalView, TrafficOverviewView, TrafficRangeView,
+    };
+    use std::collections::HashMap;
+    use zbus::zvariant::{OwnedValue, Value};
+
+    fn owned(value: Value<'static>) -> OwnedValue {
+        OwnedValue::try_from(value).expect("constructed D-Bus values are owned")
+    }
+
+    fn period(start: &str, end: &str, rx: u64, tx: u64) -> Value<'static> {
+        let mut map: HashMap<String, Value<'static>> = HashMap::new();
+        map.insert("start".into(), Value::from(start.to_string()));
+        map.insert("end".into(), Value::from(end.to_string()));
+        map.insert("rx".into(), Value::from(rx));
+        map.insert("tx".into(), Value::from(tx));
+        Value::from(map)
+    }
+
+    #[test]
+    fn overview_parses_three_periods() {
+        let mut raw = HashMap::new();
+        raw.insert(
+            "today".into(),
+            owned(period("2026-11-29", "2026-11-29", 10, 20)),
+        );
+        raw.insert(
+            "week".into(),
+            owned(period("2026-11-23", "2026-11-29", 100, 200)),
+        );
+        raw.insert(
+            "month".into(),
+            owned(period("2026-11-01", "2026-11-30", 1000, 2000)),
+        );
+        assert_eq!(
+            parse_traffic_overview(&raw).unwrap(),
+            TrafficOverviewView {
+                today: PeriodTotalView {
+                    start: "2026-11-29".into(),
+                    end: "2026-11-29".into(),
+                    rx: 10,
+                    tx: 20,
+                },
+                week: PeriodTotalView {
+                    start: "2026-11-23".into(),
+                    end: "2026-11-29".into(),
+                    rx: 100,
+                    tx: 200,
+                },
+                month: PeriodTotalView {
+                    start: "2026-11-01".into(),
+                    end: "2026-11-30".into(),
+                    rx: 1000,
+                    tx: 2000,
+                },
+            }
+        );
+    }
+
+    fn range_message() -> HashMap<String, OwnedValue> {
+        let mut day: HashMap<String, Value<'static>> = HashMap::new();
+        day.insert("date".into(), Value::from("2026-11-29"));
+        day.insert("rx".into(), Value::from(64_u64));
+        day.insert("tx".into(), Value::from(32_u64));
+
+        let mut interface: HashMap<String, Value<'static>> = HashMap::new();
+        interface.insert("stable".into(), Value::from("mac:001122334455"));
+        interface.insert("name".into(), Value::from("enp0s3"));
+        interface.insert("rx".into(), Value::from(64_u64));
+        interface.insert("tx".into(), Value::from(32_u64));
+
+        let mut raw = HashMap::new();
+        raw.insert("scope".into(), owned(Value::from("week")));
+        raw.insert("start".into(), owned(Value::from("2026-11-23")));
+        raw.insert("end".into(), owned(Value::from("2026-11-29")));
+        raw.insert("rx".into(), owned(Value::from(64_u64)));
+        raw.insert("tx".into(), owned(Value::from(32_u64)));
+        raw.insert("days".into(), owned(Value::from(vec![Value::from(day)])));
+        raw.insert(
+            "interfaces".into(),
+            owned(Value::from(vec![Value::from(interface)])),
+        );
+        raw
+    }
+
+    #[test]
+    fn range_parses_days_and_interfaces() {
+        assert_eq!(
+            parse_traffic_range(&range_message()).unwrap(),
+            TrafficRangeView {
+                scope: "week".into(),
+                start: "2026-11-23".into(),
+                end: "2026-11-29".into(),
+                rx: 64,
+                tx: 32,
+                days: vec![DailyTrafficDayView {
+                    date: "2026-11-29".into(),
+                    rx: 64,
+                    tx: 32,
+                }],
+                interfaces: vec![InterfaceTrafficView {
+                    name: "enp0s3".into(),
+                    rx: 64,
+                    tx: 32,
+                }],
+            }
+        );
+    }
+
+    #[test]
+    fn range_accepts_empty_day_and_interface_lists() {
+        let mut raw = range_message();
+        raw.insert(
+            "days".into(),
+            owned(Value::from(Vec::<Value<'static>>::new())),
+        );
+        raw.insert(
+            "interfaces".into(),
+            owned(Value::from(Vec::<Value<'static>>::new())),
+        );
+        let range = parse_traffic_range(&raw).unwrap();
+        assert!(range.days.is_empty());
+        assert!(range.interfaces.is_empty());
+    }
+
+    #[test]
+    fn range_rejects_missing_required_field() {
+        let mut raw = range_message();
+        raw.remove("rx");
+        let error = parse_traffic_range(&raw).expect_err("missing rx must fail");
+        assert!(error.contains("rx"), "unexpected error: {error}");
+    }
 }

@@ -1,3 +1,18 @@
+trafficview (1.3.0-1) unstable; urgency=medium
+
+  * 设置界面「历史」页重构为流量月历：每天显示日号、上下行流量与迷你条，
+    支持前后翻月与回到当月，未来月份不可进入。
+  * 新增今日 / 本周 / 本月汇总卡片，可点击切换明细；本周按周一至周日统计，
+    可跨月、跨年。
+  * 新增按周汇总列表（点击跳转对应周）与按网卡明细（按总量降序）。
+  * D-Bus 新增只读方法 GetTrafficOverview 与 GetTrafficRange（scope 为
+    day/week/month）；原有 GetTrafficSummary 不变，旧客户端兼容。
+  * 历史页宽度随窗口自适应：三张汇总卡等宽排列，月历铺满可用宽度；修复选中
+    卡片文字对比度不足、日历格 ProgressBar 撑大窗口最小宽度、无数据日期显示
+    空条等问题。
+
+ -- TrafficView Maintainers <maintainers@trafficview.invalid>  Sat, 29 Nov 2026 18:00:00 +0800
+
 trafficview (1.2.1-1) unstable; urgency=medium
 
   * Wayland 会话自启动：会话启动器在 X11 与 Wayland 下都拉起悬浮窗
