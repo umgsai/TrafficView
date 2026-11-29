@@ -5,6 +5,7 @@
 
 use semver::Version;
 use serde::Deserialize;
+use std::time::Duration;
 
 /// 从 `trafficview_1.3.0-1_amd64.deb` 解析上游版本与架构；不是本项目的 deb 时返回 `None`。
 pub fn parse_asset_name(name: &str) -> Option<(Version, String)> {
@@ -121,6 +122,84 @@ pub fn publish_date(published_at: &str) -> &str {
         Some(b'T' | b't' | b' ') => &published_at[..10],
         _ => published_at,
     }
+}
+
+pub const DEFAULT_API_BASE: &str = "https://api.github.com/repos/umgsai/TrafficView";
+/// 仅供测试指向本地假服务器；为空时使用 `DEFAULT_API_BASE`。
+pub const ENV_API_BASE: &str = "TRAFFICVIEW_UPDATE_API_URL";
+const TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_BODY_BYTES: u64 = 1_048_576;
+
+/// 拼出 `releases/latest` 的完整地址。
+pub fn api_base_url_from(override_value: Option<&str>) -> String {
+    let base = override_value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(DEFAULT_API_BASE);
+    format!("{}/releases/latest", base.trim_end_matches('/'))
+}
+
+/// 检查流程的可注入核心；`base` 形如 `https://api.github.com/repos/umgsai/TrafficView`。
+pub fn check_with(base: &str, arch: &str, local: &Version) -> UpdateOutcome {
+    match fetch_latest(&api_base_url_from(Some(base)), arch) {
+        Ok(release) => evaluate(release, local, arch),
+        Err(error) => UpdateOutcome::Failed(error),
+    }
+}
+
+/// 用户点击「检查更新」时在独立线程调用：读取本机架构与已安装版本，再联网检查。
+pub fn check_now() -> UpdateOutcome {
+    let arch = architecture().unwrap_or_else(|| "unknown".to_owned());
+    let local = installed_version().unwrap_or_else(|| {
+        Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or(Version::new(0, 0, 0))
+    });
+    let url = api_base_url_from(std::env::var(ENV_API_BASE).ok().as_deref());
+    match fetch_latest(&url, &arch) {
+        Ok(release) => evaluate(release, &local, &arch),
+        Err(error) => UpdateOutcome::Failed(error),
+    }
+}
+
+fn fetch_latest(url: &str, arch: &str) -> Result<ReleaseInfo, CheckError> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(TIMEOUT))
+        // 4xx/5xx 不转成 Err，才能读到限流响应头并区分 403 的两种含义。
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let mut response = agent
+        .get(url)
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", concat!("trafficview-settings/", env!("CARGO_PKG_VERSION")))
+        .call()
+        .map_err(|error| CheckError::Network(error.to_string()))?;
+    let status = response.status().as_u16();
+    let rate_limited = status == 403
+        && response
+            .headers()
+            .get("X-RateLimit-Remaining")
+            .is_some_and(|value| value == "0");
+    if rate_limited {
+        return Err(CheckError::RateLimited);
+    }
+    if !(200..300).contains(&status) {
+        return Err(CheckError::HttpStatus(status));
+    }
+    let body = response
+        .body_mut()
+        .with_config()
+        .limit(MAX_BODY_BYTES)
+        .read_to_string()
+        .map_err(|_| CheckError::Malformed("body"))?;
+    parse_latest_release(&body, arch)
+}
+
+fn architecture() -> Option<String> {
+    None
+}
+
+fn installed_version() -> Option<Version> {
+    None
 }
 
 #[cfg(test)]
@@ -268,5 +347,78 @@ mod tests {
         assert_eq!(publish_date("2026-11-29T10:09:46+08:00"), "2026-11-29");
         assert_eq!(publish_date("bad"), "bad");
         assert_eq!(publish_date(""), "");
+    }
+
+    mod http {
+        use super::*;
+        use std::io::{Read, Write};
+
+        /// 启动一次性本地服务器并返回 `http://127.0.0.1:<port>` 作为 API base。
+        fn serve(status_line: &'static str, headers: &[&'static str], body: String) -> String {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let mut head = format!("HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\n");
+            for header in headers {
+                head.push_str(header);
+                head.push_str("\r\n");
+            }
+            // 头与体之间只隔一个空行；`headers` 为空时不能多出空行。
+            head.push_str(&format!(
+                "Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            ));
+            std::thread::spawn(move || {
+                let Ok((mut stream, _)) = listener.accept() else { return };
+                let mut request = [0u8; 4096];
+                let _ = stream.read(&mut request);
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(body.as_bytes());
+            });
+            base
+        }
+
+        #[test]
+        fn check_reports_available_release() {
+            let base = serve("200 OK", &[], FIXTURE.to_owned());
+            let outcome = check_with(&base, "amd64", &v("1.2.0"));
+            assert!(matches!(outcome, UpdateOutcome::Available { .. }), "{outcome:?}");
+        }
+
+        #[test]
+        fn check_reports_up_to_date() {
+            let base = serve("200 OK", &[], FIXTURE.to_owned());
+            assert_eq!(check_with(&base, "amd64", &v("1.3.0")), UpdateOutcome::UpToDate { version: v("1.3.0") });
+        }
+
+        #[test]
+        fn rate_limited_403_is_distinguished() {
+            let base = serve("403 Forbidden", &["X-RateLimit-Remaining: 0"], String::new());
+            assert_eq!(check_with(&base, "amd64", &v("1.3.0")), UpdateOutcome::Failed(CheckError::RateLimited));
+        }
+
+        #[test]
+        fn other_http_errors_keep_status_code() {
+            let base = serve("403 Forbidden", &[], String::new());
+            assert_eq!(check_with(&base, "amd64", &v("1.3.0")), UpdateOutcome::Failed(CheckError::HttpStatus(403)));
+            let base = serve("404 Not Found", &[], String::new());
+            assert_eq!(check_with(&base, "amd64", &v("1.3.0")), UpdateOutcome::Failed(CheckError::HttpStatus(404)));
+        }
+
+        #[test]
+        fn unreachable_server_is_network_error() {
+            // 绑定后立刻释放端口，保证连接被拒绝。
+            let base = {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                format!("http://{}", listener.local_addr().unwrap())
+            };
+            assert!(matches!(check_with(&base, "amd64", &v("1.3.0")), UpdateOutcome::Failed(CheckError::Network(_))));
+        }
+
+        #[test]
+        fn api_base_defaults_to_github_and_honors_override() {
+            assert_eq!(api_base_url_from(None), "https://api.github.com/repos/umgsai/TrafficView/releases/latest");
+            assert_eq!(api_base_url_from(Some("  ")), "https://api.github.com/repos/umgsai/TrafficView/releases/latest");
+            assert_eq!(api_base_url_from(Some("http://127.0.0.1:9/")), "http://127.0.0.1:9/releases/latest");
+        }
     }
 }

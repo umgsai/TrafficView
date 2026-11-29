@@ -368,12 +368,17 @@ pub fn publish_date(published_at: &str) -> &str {
     /// 启动一次性本地服务器并返回 `http://127.0.0.1:<port>` 作为 API base。
     fn serve(status_line: &'static str, headers: &[&'static str], body: String) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let head = format!(
-            "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\n{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            headers.join("\r\n"),
-            body.len()
-        );
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let mut head = format!("HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\n");
+            for header in headers {
+                head.push_str(header);
+                head.push_str("\r\n");
+            }
+            // 头与体之间只隔一个空行；`headers` 为空时不能多出空行。
+            head.push_str(&format!(
+                "Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            ));
         std::thread::spawn(move || {
             let Ok((mut stream, _)) = listener.accept() else { return };
             let mut request = [0u8; 4096];
@@ -476,7 +481,7 @@ fn fetch_latest(url: &str, arch: &str) -> Result<ReleaseInfo, CheckError> {
         .build()
         .into();
     let mut response = config
-        .get(&url)
+        .get(url)
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", concat!("trafficview-settings/", env!("CARGO_PKG_VERSION")))
         .call()
