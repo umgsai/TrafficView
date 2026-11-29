@@ -146,7 +146,8 @@ pub fn upstream_version(deb_version: &str) -> Option<Version> {
 - RED：在 `tests` 模块追加。夹具取自真实 `v1.3.0` 响应并删去无关字段：
 
 ```rust
-    const FIXTURE: &str = r#"{
+    /// 正文含 Markdown 标题（`"# ` 会结束 `r#"…"#`），所以用两级 `#`。
+    const FIXTURE: &str = r##"{
       "tag_name": "v1.3.0",
       "name": "TrafficView 1.3.0",
       "draft": false,
@@ -159,7 +160,7 @@ pub fn upstream_version(deb_version: &str) -> Option<Version> {
          "browser_download_url": "https://github.com/umgsai/TrafficView/releases/download/v1.3.0/trafficview_1.3.0-1_amd64.deb"},
         {"name": "SHA256SUMS"}
       ]
-    }"#;
+    }"##;
 
     #[test]
     fn release_keeps_asset_for_current_arch() {
