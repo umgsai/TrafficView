@@ -7,6 +7,7 @@ mod autostart;
 mod config_model;
 mod dbus;
 mod summary;
+mod update;
 mod window;
 
 fn main() {

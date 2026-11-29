@@ -24,6 +24,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 futures-util = "0.3"
 async-channel = "2"
 chrono = "0.4"
+# 「关于」页检查更新：同步 HTTP 客户端，rustls + 内置 Mozilla 根证书，不新增系统库依赖。
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+semver = "1"
 trafficview-core = { path = "../../crates/core" }
 
 [dev-dependencies]
