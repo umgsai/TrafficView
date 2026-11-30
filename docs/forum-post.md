@@ -4,7 +4,7 @@
 
 ![悬浮窗与托盘](https://raw.githubusercontent.com/umgsai/TrafficView/master/docs/images/overlay.png)
 
-当前版本 **v1.4.0**，已提供 amd64 的 deb 包。
+当前版本 **v1.5.0**，已提供 amd64 的 deb 包。
 
 ## 为什么又造一个轮子
 
@@ -17,7 +17,7 @@ Windows 下 TrafficMonitor 几乎是装机必备：桌面角落一行实时上�
 
 于是干脆自己写一个：常驻悬浮窗 + 托盘 + 历史统计 + 告警，同时把数据以 D-Bus 和多种格式开放给别的面板消费。
 
-## 现在能用的功能（v1.4.0）
+## 现在能用的功能（v1.5.0）
 
 ### 悬浮窗
 
@@ -37,7 +37,7 @@ GTK4 + libadwaita 独立程序，七个页面：通用 / 网络 / 显示 / 告�
 
 ### 历史流量
 
-SQLite 按分钟、日、月聚合。设置界面「历史」页有流量月历、今日/本周/本月汇总、按周和按网卡明细；命令行也能查：
+SQLite 按分钟、日、月聚合。设置界面「历史」页有流量月历、今日/本周/本月汇总、按周和按网卡明细；月历把日期数字做成格子里的背景水印，每条日期格上方是上传、下方是下载，悬停可看当天的完整上下行数据。命令行也能查：
 
 ```bash
 trafficview history today
@@ -118,7 +118,7 @@ CPU 这一项差一点点达标，5s 采样对照是 0.133%，说明单次采样
 Debian / Ubuntu / Deepin：
 
 ```bash
-sudo dpkg -i trafficview_1.4.0-1_amd64.deb
+sudo dpkg -i trafficview_1.5.0-1_amd64.deb
 ```
 
 安装后登录时由 `/usr/libexec/trafficview-session` 拉起 daemon、托盘和悬浮窗（X11 与 Wayland 都会拉起）；也可以交给 systemd：

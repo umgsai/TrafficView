@@ -1,3 +1,18 @@
+trafficview (1.5.0-1) unstable; urgency=medium
+
+  * 设置界面「历史」页月历视觉更新：日期数字改为格子中央的浅色背景水印，
+    每个日期格增加浅色背景。
+  * 日期格改为上方显示上传流量、下方显示下载流量；悬停整个日期格时统一显示
+    日期、星期、上传与下载，移除单行标签各自的 tooltip。
+  * 无数据的日期不再显示「—」占位与空迷你条，只保留背景日期数字。
+  * 修复迷你条图例不准确：上行改为浅蓝色、下行保持深蓝色，图例相应改为
+    「深色为下行，浅色为上行」。
+  * 月份导航的右箭头紧贴月份文字，不再被弹性空白推到行尾。
+  * 仅设置界面（独立 workspace）变化；守护进程、D-Bus 契约、配置格式与
+    SQLite schema 均不变。
+
+ -- TrafficView Maintainers <maintainers@trafficview.invalid>  Mon, 30 Nov 2026 12:20:00 +0800
+
 trafficview (1.4.0-1) unstable; urgency=medium
 
   * 设置界面「关于」页新增「软件更新」分组：点击「检查更新」查询 GitHub Releases，

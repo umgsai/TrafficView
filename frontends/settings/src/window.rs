@@ -778,6 +778,7 @@ impl AppState {
     fn day_button(&self, cell: &DayCell, max: u64) -> gtk::Button {
         let button = gtk::Button::new();
         button.add_css_class("flat");
+        button.add_css_class("history-day-cell");
         button.set_hexpand(true);
         button.set_size_request(56, 72);
         let selected = *self.history_anchor.borrow() == cell.date
@@ -786,12 +787,16 @@ impl AppState {
             button.add_css_class("history-card-selected");
         }
         let date = cell.date.format("%Y-%m-%d").to_string();
+        let upload_text = format_bytes(cell.tx);
+        let download_text = format_bytes(cell.rx);
         button.set_tooltip_text(Some(&trf(
             self.lang,
-            "settings.history.day_label",
+            "settings.history.day_tooltip",
             &[
                 ("date", &date),
                 ("weekday", weekday_label(self.lang, cell.date)),
+                ("upload", &upload_text),
+                ("download", &download_text),
             ],
         )));
 
@@ -800,28 +805,33 @@ impl AppState {
         content.set_margin_bottom(6);
         content.set_margin_start(6);
         content.set_margin_end(6);
-        let day_number = gtk::Label::new(Some(&cell.date.day().to_string()));
-        day_number.add_css_class("caption");
-        day_number.set_xalign(0.0);
-        let download = gtk::Label::new(Some(&value_or_dash(cell.rx)));
-        download.add_css_class("caption");
-        download.set_xalign(0.0);
-        download.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        download.set_tooltip_text(Some(&format!("↓ {}", format_bytes(cell.rx))));
-        let upload = gtk::Label::new(Some(&value_or_dash(cell.tx)));
-        upload.add_css_class("caption");
-        upload.set_xalign(0.0);
-        upload.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        upload.set_tooltip_text(Some(&format!("↑ {}", format_bytes(cell.tx))));
-        content.append(&day_number);
-        content.append(&download);
-        content.append(&upload);
-        // 无数据的日期不画空条，避免成排灰条干扰阅读。
-        if max > 0 && (cell.rx > 0 || cell.tx > 0) {
-            content.append(&mini_bar(bar_fraction(cell.rx, max)));
-            content.append(&mini_bar(bar_fraction(cell.tx, max)));
+        // 无数据的日期只保留背景数字水印，不显示占位横线和空条。
+        if cell.rx > 0 || cell.tx > 0 {
+            let upload = gtk::Label::new(Some(&value_or_dash(cell.tx)));
+            upload.add_css_class("caption");
+            upload.set_xalign(0.0);
+            upload.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            let download = gtk::Label::new(Some(&value_or_dash(cell.rx)));
+            download.add_css_class("caption");
+            download.set_xalign(0.0);
+            download.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            content.append(&upload);
+            content.append(&download);
+            if max > 0 {
+                content.append(&mini_bar(bar_fraction(cell.tx, max), true));
+                content.append(&mini_bar(bar_fraction(cell.rx, max), false));
+            }
         }
-        button.set_child(Some(&content));
+        // 日期数字作为背景水印，数据内容叠加在上层。
+        let watermark = gtk::Label::new(Some(&cell.date.day().to_string()));
+        watermark.add_css_class("history-day-watermark");
+        watermark.set_halign(gtk::Align::Center);
+        watermark.set_valign(gtk::Align::Center);
+        watermark.set_can_target(false);
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&watermark));
+        overlay.add_overlay(&content);
+        button.set_child(Some(&overlay));
 
         let intent = self.history_intent.clone();
         let date = cell.date;
@@ -1077,8 +1087,10 @@ fn on_activate(app: &adw::Application) {
     if let Some(display) = gtk::gdk::Display::default() {
         let provider = gtk::CssProvider::new();
         provider.load_from_string(
-            ".history-card-selected { box-shadow: inset 0 0 0 2px #3584e4; \
-             background-color: alpha(#3584e4, 0.10); }",
+            ".history-day-cell { background-color: alpha(#7f7f7f, 0.10); } \
+             .history-card-selected { box-shadow: inset 0 0 0 2px #3584e4; \
+             background-color: alpha(#3584e4, 0.10); } \
+             .history-day-watermark { font-size: 32px; font-weight: 800; opacity: 0.12; }",
         );
         gtk::style_context_add_provider_for_display(
             &display,
@@ -1281,7 +1293,6 @@ fn on_activate(app: &adw::Application) {
 
     let history_month_label = gtk::Label::new(None);
     history_month_label.add_css_class("title-4");
-    history_month_label.set_hexpand(true);
     history_month_label.set_xalign(0.0);
     let history_prev = gtk::Button::from_icon_name("go-previous-symbolic");
     history_prev.add_css_class("flat");
@@ -1300,6 +1311,10 @@ fn on_activate(app: &adw::Application) {
     history_nav.append(&history_prev);
     history_nav.append(&history_month_label);
     history_nav.append(&history_next);
+    // 月份与左右箭头成组靠左，今天/刷新由弹性空白推到右侧。
+    let history_nav_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    history_nav_spacer.set_hexpand(true);
+    history_nav.append(&history_nav_spacer);
     history_nav.append(&history_today);
     history_nav.append(&history_refresh);
 
@@ -1909,14 +1924,19 @@ fn value_or_dash(value: u64) -> String {
     }
 }
 
-fn mini_bar(fraction: f64) -> gtk::DrawingArea {
+/// 迷你条形；`light` 为上行使用浅色，下行使用深色。
+fn mini_bar(fraction: f64, light: bool) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::new();
     area.set_content_height(3);
     area.set_hexpand(true);
     area.set_margin_top(1);
     // 不用 ProgressBar：它自带约 150px 的最小宽度，7 列会把日历撑到 1300+。
     area.set_draw_func(move |_, context, width, height| {
-        context.set_source_rgba(0.21, 0.52, 0.89, 0.9);
+        if light {
+            context.set_source_rgba(0.55, 0.72, 0.96, 0.95);
+        } else {
+            context.set_source_rgba(0.21, 0.52, 0.89, 0.95);
+        }
         context.rectangle(0.0, 0.0, f64::from(width) * fraction, f64::from(height));
         let _ = context.fill();
     });
