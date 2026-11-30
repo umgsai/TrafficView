@@ -1,71 +1,162 @@
 # TrafficView：零依赖、X11/Wayland 通吃的 Linux 网速常驻监控
 
-**TL;DR**：TrafficView 是一个开源的 Linux 系统监控小工具，目标是在 Linux 上复刻 TrafficMonitor 的体验——网速常驻显示、CPU/内存/温度、托盘图标里直接画速率、换肤、历史流量统计。纯 Rust 自绘，无 GTK/Qt 依赖，X11 与 Wayland 都覆盖。目前技术方案和六阶段开发计划已完成并开源，代码正在从采集模块起步，想先听听大家的意见。
+> **一句话**：一个只读 `/proc`、sysfs 和 netlink 的守护进程，通过 D-Bus 广播采样；悬浮窗、托盘、命令行和 GTK4 设置界面都订阅同一份数据，不用各自去读系统文件。主程序纯 Rust，不依赖 GTK/Qt 运行时。
+
+![悬浮窗与托盘](https://raw.githubusercontent.com/umgsai/TrafficView/master/docs/images/overlay.png)
+
+当前版本 **v1.4.0**，已提供 amd64 的 deb 包。
 
 ## 为什么又造一个轮子
 
-Windows 下 TrafficMonitor 几乎是装机必备：任务栏里一行 `↑1.2M ↓8.4M`，点开还有 CPU/温度/历史流量。Linux 这边一直没有一个等价的组合：
+Windows 下 TrafficMonitor 几乎是装机必备：桌面角落一行实时上下行，点开还能看 CPU、温度和历史流量。Linux 这边一直没有等价物：
 
-- `nload`、`iftop`、`btop` 是 TUI，看的时候要开一个终端；
-- conky 很强，但配置门槛劝退，且依赖 X11；
-- waybar/polybar 的自定义模块能用，但只服务于那一个面板；
-- 各个桌面面板 API 不统一，GNOME 更是明确拒绝 `wlr-layer-shell`，硬套协议行不通。
+- `nload`、`iftop`、`btop` 都是 TUI，看的时候得开个终端；
+- conky 很强，但配置门槛劝退，而且绑定 X11；
+- waybar / polybar 的自定义模块能用，但只服务于那一个面板；
+- 各桌面面板 API 不统一，GNOME/Mutter 更是明确不支持 `wlr-layer-shell`。
 
-所以打算正面解决这个问题，而不是再写一个 TUI。
+于是干脆自己写一个：常驻悬浮窗 + 托盘 + 历史统计 + 告警，同时把数据以 D-Bus 和多种格式开放给别的面板消费。
 
-## 它长什么样
+## 现在能用的功能（v1.4.0）
 
-- 托盘图标直接渲染动态速率数字（SNI，纯 Rust `ksni`，不落盘位图）
-- X11 下 `override-redirect` 悬浮窗，想贴哪贴哪，支持鼠标穿透
-- Wayland 下用 `layer-shell`（wlroots 系 / KDE Plasma 6 可用）
-- GNOME 45+ 走自研 Shell 扩展，把数据放进顶栏
-- waybar / polybar / tmux 通过 `trafficview status --format waybar` 拿单行 JSON
-- 皮肤系统 `skin.toml`：背景图 + rect 布局表，语义和 TrafficMonitor 的 `skin.ini` 同构，后续提供转换器
-- SQLite 记录日/月流量、阈值告警、多网卡自动选择（默认路由优先，自动跳过 docker/veth）
+### 悬浮窗
 
-## 真正的技术差异：采集与展示分离
+- 上下行速率、CPU、内存、GPU 使用率等显示项，CPU/GPU 温度可内联显示（`CPU 14%  70°C`）
+- 可拖动、鼠标穿透、调透明度、置顶，位置跨重启恢复
+- 皮肤用 TOML 描述：背景图 + 每项 rect 布局，支持阈值变色（warn / crit）
+- 浅色壁纸下按背景自动加深文字，保证可读性
+- 检测不到温度或 GPU 时，对应片段/整行自动隐藏，窗口高度随之收缩，不显示假数据
 
-不像 Windows 版是单进程 MFC，TrafficView 把采集做成常驻守护进程 `trafficviewd`，通过 session D-Bus 每秒广播一份快照，托盘、悬浮窗、GNOME 扩展、waybar 模块都只是消费者：
+### 托盘
+
+StatusNotifierItem + DBusMenu：暂停/恢复、显示/隐藏悬浮窗、切换网卡、打开设置界面或配置文件、退出。托盘和悬浮窗都用固定总线名做单实例保护，重复触发不会开出第二份。
+
+### 设置界面
+
+GTK4 + libadwaita 独立程序，七个页面：通用 / 网络 / 显示 / 告警 / 历史 / 插件与高级 / 关于。配置通过 D-Bus 整体提交，由守护进程校验后原子保存，改完即热加载，不用重启。
+
+### 历史流量
+
+SQLite 按分钟、日、月聚合。设置界面「历史」页有流量月历、今日/本周/本月汇总、按周和按网卡明细；命令行也能查：
+
+```bash
+trafficview history today
+trafficview history month --iface enp0s3
+```
+
+### 告警
+
+阈值 + 持续时间 + 冷却时间 + 静默时段，触发后走桌面通知。告警规则独立于渲染，托盘和悬浮窗可以同步变色。
+
+### 多前端输出
+
+`text`、`json`、`waybar`、`polybar`、`tmux` 五种格式，一行 JSON 直接塞进任何自定义面板：
+
+```bash
+trafficview status --format waybar
+```
+
+### 其他
+
+- 中英文界面（`language = "auto" | "zh" | "en"`），覆盖托盘菜单、通知和设置界面
+- 「关于」页手动检查 GitHub Releases 新版本，只检查与跳转，无后台检查、无遥测
+- XDG 自启动、systemd user 单元、会话启动器一应俱全
+
+## 架构：采集与展示分离
 
 ```
-tray / overlay / GNOME 扩展 / waybar / CLI
-                  │  D-Bus (com.trafficview.Daemon1)
-            trafficviewd  ←  /proc · netlink · hwmon · SQLite
+ /proc, sysfs, netlink
+        │
+        ▼
+  只读守护进程 trafficviewd ─── D-Bus (com.trafficview.Daemon1)
+        │                          │
+        │                          ├── X11 / Wayland 悬浮窗
+        │                          ├── StatusNotifierItem 托盘
+        │                          ├── GTK4 设置界面
+        │                          └── CLI / waybar / polybar
+        │
+        ▼
+  SQLite 历史统计 + 阈值告警
 ```
 
-好处是所有前端读数永远一致，不会出现"托盘显示 1M/s、面板显示 800K/s"的尴尬；也避免了每个人都去读 `/proc`。
+这个拆分的直接收益是**所有前端读数永远一致**，不会出现托盘和面板各读各的 `/proc`、数字对不上的情况；前端全部无状态，挂了重开就行。
 
-其他几个刻意的选择：
+几条贯穿全项目的约束：
 
-- **纯 Rust 自绘**（tiny-skia + cosmic-text + x11rb/wayland-client），产物约 10MB 静态二进制，无运行时依赖；
-- **网络走 netlink `IFLA_STATS64`**，一次 syscall 拿全部网卡，`/proc/net/dev` 只做兜底；
-- **采样用 `CLOCK_MONOTONIC`**，休眠唤醒、计数器回绕都做跳变检测，不出尖峰；
-- **插件是子进程 + 行分隔 JSON**，崩溃隔离，任何语言都能写；
-- **进程级流量可选 eBPF**，默认关闭，没权限就明确降级，不伪造零值；
-- 资源预算：CPU < 0.3%，RSS < 30MB，启动 < 80ms。
+- 采集器只返回 `CollectorStatus { available, reason }`，不可用就说明原因，**不伪造零值**
+- 采样差分统一用 `CLOCK_MONOTONIC`；首帧、计数器回退、`dt > 5s` 一律不产生速率，休眠唤醒不会出现尖峰
+- 网速走 netlink `IFLA_STATS64`，一次 syscall 拿全部网卡，`/proc/net/dev` 只做兜底
+- D-Bus 契约 v1 已冻结，新能力只加可选字段，旧客户端不受影响
 
-## 开发计划
+## 桌面适配策略
 
-| 阶段 | 内容 |
-|---|---|
-| M0 | 采集 PoC，与 nload/htop 对拍，误差 < 3% |
-| M1 | daemon + D-Bus + X11 悬浮窗 + 托盘 + TOML 配置 |
-| M2 | 皮肤系统、Wayland layer-shell、GNOME 扩展、waybar 输出 |
-| M3 | 历史流量、告警、网卡策略、深浅色切换 |
-| M4 | 磁盘/GPU/温度、插件宿主、可选 eBPF |
-| M5 | deb/rpm/AppImage、皮肤转换器、发布文档 |
+Linux 没有统一的「任务栏 API」，所以按会话类型分三条路：
 
-## 当前进度（说在前面）
+| 环境 | 悬浮窗方案 |
+| --- | --- |
+| X11（XFCE / Cinnamon / Mint 等） | `override-redirect` 顶层窗口，任意定位 |
+| KDE Plasma / wlroots（Sway、Hyprland） | `wlr-layer-shell` |
+| GNOME（Wayland） | 有 Xwayland 时自动改用 X11 后端，位置可持久化；没有才降级为普通窗口 |
+| 任何面板 | `trafficview status --format waybar/polybar/tmux/json` |
 
-**只有方案，还没有能跑的成品。** 目前仓库里是完整的技术调研、支持矩阵和 M0–M5 的分阶段开发计划，代码从 M0 采集模块开始写。发这个帖是想在动手前把方向校准一下。
+GNOME 那条是踩过坑的结论：Mutter 既不支持 layer-shell，也不允许客户端设置坐标，硬扛没意义，不如在 Xwayland 存在时直接走 X11 后端。
+
+## 性能（实测，VirtualBox 7 vCPU）
+
+| 指标 | 预算 | 实测 |
+| --- | --- | --- |
+| daemon 稳态 CPU（1s 采样） | < 0.3% | 0.400%（未达标，继续优化中） |
+| daemon RSS | — | 10.6 MB |
+| daemon + 悬浮窗 | < 30 MB | 25.2 MB |
+| `status` 延迟 p95 | < 80 ms | 54 ms |
+| 启动到 D-Bus 名可用 | < 80 ms | 21–34 ms |
+
+CPU 这一项差一点点达标，5s 采样对照是 0.133%，说明单次采样开销本身很小，主要花在唤醒和序列化上。不藏着，进度就写在这里。
+
+## 安装
+
+Debian / Ubuntu / Deepin：
+
+```bash
+sudo dpkg -i trafficview_1.4.0-1_amd64.deb
+```
+
+安装后登录时由 `/usr/libexec/trafficview-session` 拉起 daemon、托盘和悬浮窗（X11 与 Wayland 都会拉起）；也可以交给 systemd：
+
+```bash
+systemctl --user enable --now trafficviewd
+```
+
+源码构建：
+
+```bash
+git clone https://github.com/umgsai/TrafficView.git
+cd TrafficView
+cargo build --workspace --release
+cargo build --manifest-path frontends/settings/Cargo.toml   # 设置界面
+./packaging/build-deb.sh                                    # 可选：打 deb
+```
+
+## 实测覆盖与已知限制
+
+**实机跑通过**：Deepin 25 / amd64、Linux Mint 22.3（Cinnamon / X11）、Ubuntu 26.04 LTS（GNOME 50.1 / Wayland，VirtualBox）。托盘菜单、悬浮窗拖动/穿透/皮肤热更新、设置界面读写、告警通知、无 GPU/无电池时的降级都验过。
+
+**还没覆盖**：KDE Plasma（Wayland）、waybar 实际渲染效果、XFCE 下 24 小时长跑、GPU 真实硬件读数、eBPF 后端、网卡热插拔与休眠唤醒、rpm/AppImage 打包。
+
+**已知限制**：
+
+- 只有 Debian 包，rpm/AppImage 还没做
+- 设置界面需要 GTK4 / libadwaita，Ubuntu 22.04 及更早版本装不上；后续计划把核心功能拆成不依赖 GTK 的独立包
+- 进程级流量目前是半成品：`backend=ebpf|af_packet|auto` 可配，但 deb 不含特权 helper，eBPF 内核侧仍是占位实现，选到会明确降级并给出原因
+- Ubuntu 24.04 曾记录到运行异常，尚未复测
 
 ## 想听的意见
 
-1. GNOME 值不值得作为一等公民（要额外维护 Shell 扩展和 GJS）
-2. 有没有必要兼容 TrafficMonitor 的皮肤包
-3. 进程级流量对你有用吗，还是默认不做更清爽
-4. 你用的桌面环境 + 面板是什么，方便的话留一下
+1. 你用的桌面环境 + 面板是什么？决定下一步优先补 KDE plasmoid 还是 waybar/GNOME 细节
+2. 进程级流量对你重要吗？值不值得为此做独立的提权服务
+3. 要不要做 TrafficMonitor 皮肤包转换器
+4. 托盘图标现在是固定应用图标，你希望恢复成「图标内直接画实时速率」吗
 
 项目地址：https://github.com/umgsai/TrafficView
 
-欢迎 star、提 issue，或者直接在这里拍砖。设计文档都在 `docs/` 下，觉得哪里想得不周到，尽管说。
+欢迎 star、提 Issue、拍砖。技术方案在 `docs/linux-technical-plan.md`，当前进度与遗留项在 `docs/project-status.md`，发行说明在 `docs/releases/`，都随仓库公开。
