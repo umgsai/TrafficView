@@ -12,7 +12,8 @@ Linux 桌面实时流量与系统负载监控。核心是一个只读 `/proc`、
 - **托盘**（StatusNotifierItem + DBusMenu）：暂停/恢复、显示/隐藏悬浮窗、切换网卡、
   打开设置界面或配置文件、退出。
 - **历史统计**：SQLite 按分钟、日、月聚合；设置界面「历史」页提供今日 / 本周 /
-  本月汇总、流量月历、按周与按网卡明细，`trafficview history today|month` 仍可用。
+  本月汇总、流量月历（日期背景水印、逐日上下行）、按周与按网卡明细，
+  `trafficview history today|month` 仍可用。
 - **告警**：阈值 + 持续时间 + 冷却时间 + 静默时段，触发后发送桌面通知。
 - **多前端输出**：`text`、`json`、`waybar`、`polybar`、`tmux`。
 - **设置界面**：GTK4 + libadwaita 独立程序，覆盖通用、网络、显示、告警、历史、
@@ -50,14 +51,15 @@ sudo apt install libgtk-4-dev libadwaita-1-dev   # Debian/Ubuntu
 
 - **Deepin 25**（amd64，本机日常使用与构建）
 - **Linux Mint 22.3**（amd64，Cinnamon/X11）：1.1.1 包实机安装运行通过；
-  1.2.0 源码构建与质量门通过，悬浮窗乱码修复经渲染复核；1.3.0 与 1.4.0 未经该环境验证
+  1.2.0 源码构建与质量门通过，悬浮窗乱码修复经渲染复核；1.3.0–1.5.0 未经该环境验证
 - **Ubuntu 26.04 LTS**（amd64，GNOME 50.1 / Wayland，VirtualBox）：1.2.0 包
   安装运行通过；悬浮窗经 Xwayland 使用 X11 后端，显示、拖动、退出重开后位置恢复，
   会话自启动、托盘、设置界面均正常。1.2.1 收编同一组 Wayland/GNOME 修复
 
-deb 包硬依赖：`libc6 (>= 2.35)`、`libglib2.0-0t64 (>= 2.54.0)`（t64 命名，
-Ubuntu 24.04+ / Debian 13+）、`libgtk-4-1 (>= 4.0.0)`、
-`libadwaita-1-0 (>= 1.4~beta)`。其它发行版的实际状态：
+deb 包硬依赖（1.5.0 由 Deepin 25 构建）：`libc6 (>= 2.35)`、`libglib2.0-0 (>= 2.54.0)`、
+`libgtk-4-1 (>= 4.12.0)`、`libadwaita-1-0 (>= 1.4~beta)`、`libcairo2`、`libgcc-s1`。
+依赖由 `dpkg-shlibdeps` 在构建机推导；在 Ubuntu 24.04+ / Debian 13+ 上重建会得到
+t64 命名的 `libglib2.0-0t64`。其它发行版的实际状态：
 
 - **Ubuntu 24.04 LTS**：依赖满足、可以安装；此前记录的运行异常尚未在 24.04
   上复测，建议使用包含 Wayland 悬浮窗自启动/拖动修复的最新 1.2.1 包。
@@ -76,7 +78,7 @@ Ubuntu 24.04+ / Debian 13+）、`libgtk-4-1 (>= 4.0.0)`、
 
 ```bash
 ./packaging/build-deb.sh
-sudo dpkg -i dist/trafficview_1.4.0-1_amd64.deb
+sudo dpkg -i dist/trafficview_1.5.0-1_amd64.deb
 ```
 
 `build-deb.sh` 依次执行 fmt、clippy、测试（含独立的设置界面 workspace）与 release 构建，
@@ -84,7 +86,7 @@ sudo dpkg -i dist/trafficview_1.4.0-1_amd64.deb
 自启动条目、桌面入口、图标与文档，不含 eBPF/AF_PACKET 特权 helper。安装后 daemon、
 托盘与悬浮窗由 `/usr/libexec/trafficview-session` 在登录时启动（X11 与 Wayland 会话均会
 拉起悬浮窗）；也可以 `systemctl --user enable --now trafficviewd` 把 daemon 交给 systemd 托管。
-发行说明见 [docs/releases/1.4.0.md](docs/releases/1.4.0.md)。
+发行说明见 [docs/releases/1.5.0.md](docs/releases/1.5.0.md)。
 
 ### 卸载
 
@@ -135,7 +137,7 @@ cargo build --manifest-path frontends/settings/Cargo.toml
 ### 在 arm64 上构建
 
 `build-deb.sh` 用 `dpkg --print-architecture` 决定包架构，在 arm64 机器上直接构建即可，
-产物为 `dist/trafficview_1.4.0-1_arm64.deb`：
+产物为 `dist/trafficview_1.5.0-1_arm64.deb`：
 
 ```bash
 sudo apt install build-essential pkg-config dpkg-dev libgtk-4-dev libadwaita-1-dev
@@ -316,6 +318,8 @@ Ubuntu 26.04 LTS（GNOME 50.1 / Wayland）环境里实机验证过：
   设置界面「历史」页的月历、三种汇总与自适应宽度经实际运行截图确认
 - 检查更新（1.4.0，源码构建）：Deepin 25 / amd64 上已安装 1.2.0-1 时检测到 1.3.0，
   状态行、发行说明与「前往下载」经实际运行确认；连接失败时的提示经实际运行确认
+- 历史月历样式（1.5.0，源码构建）：Deepin 25 / amd64 上经实际运行截图确认日期
+  背景水印、浅色格背景、上行在上/下行在下的顺序，以及上行浅蓝/下行深蓝的条形
 - Debian 主包（1.2.1）：Ubuntu 26.04 LTS / amd64 上构建、质量门通过；1.2.0 包在
   Deepin 25 上 `dpkg -i` 安装，启动菜单、会话自启动、daemon 与设置界面均可用
 - 悬浮窗布局（1.2.1）：基准宽度 232px、双列 4:3 分配，超长文本列尾裁剪不再折行，

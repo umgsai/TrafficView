@@ -1,17 +1,17 @@
 # TrafficView 项目状态
 
-> 最后更新：2026-11-29
+> 最后更新：2026-11-30
 > 当前里程碑：M0–M4 已完成（M2/M3 有少量真机项未覆盖），M5 进行中（Task 2 完成但性能预算未达标；Task 3 的 deb 部分完成，rpm/AppImage 未做）
-> 当前版本：1.4.0（设置界面检查更新）
+> 当前版本：1.5.0（历史页月历样式更新）
 
 ## 一句话
 
 采集、D-Bus 守护进程、X11/Wayland 悬浮窗、托盘、GTK4 设置界面与历史/告警均已实现，
 并在 Cinnamon/X11、Ubuntu 26.04 LTS（GNOME 50.1 / Wayland）实机跑通；版本已统一到
-1.4.0，设置界面「历史」页提供流量月历与今日/本周/本月汇总，「关于」页可检查
-GitHub Releases 是否有新版本（只检查与跳转），GUI 支持中英文，Debian
-主包脚本与发行说明已就绪。剩余发布工程是 daemon 稳态 CPU 0.400% 未达 0.3% 预算、
-rpm/AppImage，以及完整文档与提交。
+1.5.0，设置界面「历史」页提供流量月历与今日/本周/本月汇总，月历使用日期背景水印、
+浅色格背景与上下行分色条形；「关于」页可检查 GitHub Releases 是否有新版本（只检查
+与跳转），GUI 支持中英文，Debian 主包脚本与发行说明已就绪。剩余发布工程是 daemon
+稳态 CPU 0.400% 未达 0.3% 预算、rpm/AppImage，以及完整文档与提交。
 
 ## 里程碑状态
 
@@ -24,11 +24,14 @@ rpm/AppImage，以及完整文档与提交。
 | M4 高级指标 | 完成 | GPU/eBPF 无硬件实测；`process-ebpf` 为空占位 feature，`backend=ebpf` 恒降级 |
 | M5 发布工程 | 进行中 | Task 2 完成（Step 4 未达标）；Task 3 完成 deb（rpm/AppImage 未做）；Task 4 完成 README/发行说明，专页文档未写；Task 1 未开始 |
 
-## 1.4.0 发布物
+## 1.5.0 发布物
 
-- 版本：根 workspace 与 `frontends/settings` 均为 `1.4.0`
-- 产物（执行 `./packaging/build-deb.sh` 后生成）：`dist/trafficview_1.4.0-1_amd64.deb`
+- 版本：根 workspace 与 `frontends/settings` 均为 `1.5.0`
+- 产物（执行 `./packaging/build-deb.sh` 后生成）：`dist/trafficview_1.5.0-1_amd64.deb`
   与 `dist/SHA256SUMS`
+- 构建结果：7,360,864 字节，Installed-Size 25,956；`dpkg-deb -I` 显示 Version
+  `1.5.0-1`，`sha256sum -c` 通过；SHA256 为
+  `fd20f70948a7b8fe919bab025614f9b4354cf5f338160bb36a4ef169614b91dc`
 - 打包方式：`packaging/build-deb.sh` + `dpkg-deb`，不依赖 debhelper/cargo-deb；
   依赖由 `dpkg-shlibdeps` 从暂存区二进制推导
 - 包内容：`trafficview` / `trafficviewd` / `trafficview-settings` 三个程序、systemd
@@ -36,6 +39,11 @@ rpm/AppImage，以及完整文档与提交。
   入口、hicolor 图标、README/dbus-v1/copyright/changelog
 - 不包含：eBPF/AF_PACKET 特权 helper、对应 system 单元与 `com.trafficview.Ebpf1.conf`；
   选到这些后端时由 daemon 按不可用降级
+- 1.5.0 相对 1.4.0：设置界面「历史」页月历视觉更新。日期数字改为格子中央的浅色
+  背景水印，每个日期格增加浅色背景；日期格上方显示上传、下方显示下载，悬停整个
+  格子统一显示日期、星期、上传与下载；无数据日期不再显示占位横线和空条；修复
+  迷你条图例与实际颜色不符，上行改为浅蓝、下行保持深蓝；月份导航右箭头紧贴月份
+  文字。仅设置界面变化，守护进程、D-Bus 契约、配置格式与 SQLite schema 不变
 - 1.4.0 相对 1.3.0：设置界面「关于」页新增「软件更新」分组，手动检查 GitHub Releases，
   有新版本时打开发布页（只检查与跳转，不下载、不安装、不提权，无后台检查）；本地
   版本取自 dpkg，最新版本从资产文件名解析；区分网络不通、限流、HTTP 错误与响应无法
@@ -57,7 +65,7 @@ rpm/AppImage，以及完整文档与提交。
   卸载清理命令
 - 1.1.1 相对 1.1.0：默认主题改 dark；设置界面新增「关于」页；CPU/GPU 温度默认
   内联显示；文档更正发行版支持范围
-- 发行说明：`docs/releases/1.4.0.md`（1.3.x / 1.2.x / 1.1.x / 1.0.x 见 `docs/releases/`）
+- 发行说明：`docs/releases/1.5.0.md`（1.4.x / 1.3.x / 1.2.x / 1.1.x / 1.0.x 见 `docs/releases/`）
 
 启动链：登录时 `/etc/xdg/autostart/trafficview-session.desktop` 调用
 `/usr/libexec/trafficview-session`，依次确保 daemon 在跑、等待 `com.trafficview.Daemon1`
@@ -102,6 +110,16 @@ cargo build --manifest-path frontends/settings/Cargo.toml   # 设置界面（独
 
 设置界面查找顺序：与 `trafficview` 同目录 → `PATH`。本地调试需要软链：
 `ln -sf ../../frontends/settings/target/debug/trafficview-settings target/release/trafficview-settings`（`target/` 不入库，打包时两二进制同装 `/usr/bin`）。
+
+## 最近验收（2026-11-30，1.5.0）
+
+- 历史页月历：日期数字背景水印、每个日期格浅色背景、上行在上/下行在下的顺序、
+  无数据日期不显示占位横线与空条、右箭头紧贴月份文字，均经实际运行截图确认。
+- 悬停整个日期格统一显示日期、星期、上传与下载；条形改为上行浅蓝、下行深蓝，
+  图例同步修正为「深色为下行，浅色为上行」。
+- `cargo fmt`、`clippy -D warnings`、`cargo test -p trafficview-core`（34 项）与设置
+  界面独立 workspace（50 项）通过；`./packaging/build-deb.sh` 产出 1.5.0 包并校验。
+- 未覆盖：Linux Mint 与 Ubuntu 26.04 上未运行；deb 安装验收待重装复核。
 
 ## 最近验收（2026-11-29，1.4.0）
 
@@ -239,6 +257,8 @@ cargo build --manifest-path frontends/settings/Cargo.toml   # 设置界面（独
   为 t64 命名。
 - 当前开发/打包环境：Deepin 25（crimson）/ amd64 / X11；GTK 4.18.6、libadwaita 1.5.0；
   Rust 1.100.0。
+- 1.5.0 的开发与验证环境：Deepin 25 / amd64；GTK 4.18.6、libadwaita 1.5.0；
+  Rust 1.100.0（源码构建与 deb 打包）。
 - 1.4.0 的开发与验证环境：Deepin 25 / amd64；GTK 4.18.6、libadwaita 1.5.0；
   Rust 1.100.0（源码构建，deb 待构建）。
 - 1.3.0 的构建环境：Deepin 25 / amd64；GTK 4.18.6、libadwaita 1.5.0；
@@ -269,10 +289,10 @@ b2f1b7e chore(release): 发布 1.2.0
 
 ## 从这里继续
 
-1. **完成 1.4.0 发布**：`./packaging/build-deb.sh` 产出 `dist/trafficview_1.4.0-1_amd64.deb`，
-   安装后复核「关于」页显示 1.4.0、检查更新提示「已是最新版本 1.4.0」；推送 `master`，
-   打 tag `v1.4.0`，上传 deb 与 `SHA256SUMS` 到 GitHub Release。
-2. **重装并复核最新包**：`sudo dpkg -i dist/trafficview_1.4.0-1_amd64.deb`，确认启动菜单
+1. **完成 1.5.0 发布**：`./packaging/build-deb.sh` 产出 `dist/trafficview_1.5.0-1_amd64.deb`，
+   安装后复核历史页月历样式；推送 `master`，打 tag `v1.5.0`，上传 deb 与 `SHA256SUMS`
+   到 GitHub Release。
+2. **重装并复核最新包**：`sudo dpkg -i dist/trafficview_1.5.0-1_amd64.deb`，确认启动菜单
    同时有 `TrafficView` 与 `TrafficView Settings`、重复点击不产生第二份托盘/悬浮窗、
    托盘子菜单与静态图标正常、悬浮窗拖动跟手、注销重登后自启动正常；并验证
    `language` 在 auto/zh/en 下的托盘、通知与设置界面表现；随后复跑完整质量门。

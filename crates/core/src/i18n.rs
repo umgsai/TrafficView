@@ -178,11 +178,12 @@ pub const ZH: &[(&str, &str)] = &[
     ("settings.history.weekday.fri", "周五"),
     ("settings.history.weekday.sat", "周六"),
     ("settings.history.weekday.sun", "周日"),
-    ("settings.history.legend", "条形：实心为下行，浅色为上行"),
+    ("settings.history.legend", "条形：深色为下行，浅色为上行"),
     ("settings.history.weeks.group", "按周汇总"),
     ("settings.history.days.group", "按日汇总"),
     ("settings.history.week_label", "第 {week} 周 · {start} ~ {end}"),
     ("settings.history.day_label", "{date} {weekday}"),
+    ("settings.history.day_tooltip", "{date} {weekday} · 上传 {upload} · 下载 {download}"),
     ("settings.history.refresh", "刷新"),
     ("settings.history.summary.group", "流量汇总"),
     ("settings.history.download", "下载"),
@@ -354,11 +355,12 @@ pub const EN: &[(&str, &str)] = &[
     ("settings.history.weekday.fri", "Fri"),
     ("settings.history.weekday.sat", "Sat"),
     ("settings.history.weekday.sun", "Sun"),
-    ("settings.history.legend", "Bars: solid download, light upload"),
+    ("settings.history.legend", "Bars: dark download, light upload"),
     ("settings.history.weeks.group", "Weekly totals"),
     ("settings.history.days.group", "Daily totals"),
     ("settings.history.week_label", "Week {week} · {start} ~ {end}"),
     ("settings.history.day_label", "{date} {weekday}"),
+    ("settings.history.day_tooltip", "{date} {weekday} · Upload {upload} · Download {download}"),
     ("settings.history.refresh", "Refresh"),
     ("settings.history.summary.group", "Traffic summary"),
     ("settings.history.download", "Download"),
@@ -472,6 +474,6 @@ mod tests {
 
     #[test]
     fn translation_table_is_complete() {
-        assert_eq!(ZH.len(), 173, "文案表应包含全部 173 条 GUI 文本");
+        assert_eq!(ZH.len(), 174, "文案表应包含全部 174 条 GUI 文本");
     }
 }
