@@ -353,3 +353,8 @@ frontends/settings  GTK4 设置界面（独立 workspace）
 packaging           systemd 单元、会话启动器、桌面/自启动条目、图标、deb 与发布构建脚本
 docs                路线图、D-Bus 契约、项目状态、发行说明
 ```
+
+## 许可证
+
+本项目以 [MIT](LICENSE) 许可证发布。
+
