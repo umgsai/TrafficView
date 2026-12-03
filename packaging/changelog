@@ -1,3 +1,11 @@
+trafficview (1.5.1-1) unstable; urgency=medium
+
+  * 修复设置界面「流量日历」页周三、周五表头细横笔画显示不清晰：移除
+    caption 小字号，使用随系统字体设置缩放的默认正文字号，并将 dim-label
+    替换为较高不透明度（0.85）。仅设置界面（独立 workspace）变化。
+
+ -- TrafficView Maintainers <maintainers@trafficview.invalid>  Thu, 03 Dec 2026 10:42:04 +0800
+
 trafficview (1.5.0-1) unstable; urgency=medium
 
   * 设置界面「历史」页月历视觉更新：日期数字改为格子中央的浅色背景水印，

@@ -4,7 +4,8 @@
 
 ![悬浮窗与托盘](https://raw.githubusercontent.com/umgsai/TrafficView/master/docs/images/overlay.png)
 
-当前版本 **v1.5.0**，已提供 amd64 的 deb 包。
+当前版本 **v1.5.1**，已提供 amd64 的 deb 包。本次修复流量日历「周三」「周五」
+标题细横笔画显示不清晰的问题，升级后关闭并重新打开设置界面即可加载新样式。
 
 ## 为什么又造一个轮子
 
@@ -17,7 +18,7 @@ Windows 下 TrafficMonitor 几乎是装机必备：桌面角落一行实时上�
 
 于是干脆自己写一个：常驻悬浮窗 + 托盘 + 历史统计 + 告警，同时把数据以 D-Bus 和多种格式开放给别的面板消费。
 
-## 现在能用的功能（v1.5.0）
+## 现在能用的功能（v1.5.1）
 
 ### 悬浮窗
 
@@ -118,7 +119,7 @@ CPU 这一项差一点点达标，5s 采样对照是 0.133%，说明单次采样
 Debian / Ubuntu / Deepin：
 
 ```bash
-sudo dpkg -i trafficview_1.5.0-1_amd64.deb
+sudo dpkg -i trafficview_1.5.1-1_amd64.deb
 ```
 
 安装后登录时由 `/usr/libexec/trafficview-session` 拉起 daemon、托盘和悬浮窗（X11 与 Wayland 都会拉起）；也可以交给 systemd：

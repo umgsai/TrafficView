@@ -1090,7 +1090,8 @@ fn on_activate(app: &adw::Application) {
             ".history-day-cell { background-color: alpha(#7f7f7f, 0.10); } \
              .history-card-selected { box-shadow: inset 0 0 0 2px #3584e4; \
              background-color: alpha(#3584e4, 0.10); } \
-             .history-day-watermark { font-size: 32px; font-weight: 800; opacity: 0.12; }",
+             .history-day-watermark { font-size: 32px; font-weight: 800; opacity: 0.12; } \
+             .history-weekday-label { opacity: 0.85; }",
         );
         gtk::style_context_add_provider_for_display(
             &display,
@@ -1327,8 +1328,9 @@ fn on_activate(app: &adw::Application) {
     weekday_header.set_margin_end(12);
     for (index, key) in WEEKDAY_KEYS.iter().enumerate() {
         let label = gtk::Label::new(Some(tr(lang, key)));
-        label.add_css_class("dim-label");
-        label.add_css_class("caption");
+        // 使用正文默认字号，随系统字体设置缩放；caption 小字号下“三”“五”的
+        // 细横笔画容易在栅格化时丢失，仅提高不透明度无法解决。
+        label.add_css_class("history-weekday-label");
         weekday_header.attach(&label, index as i32, 0, 1, 1);
     }
 

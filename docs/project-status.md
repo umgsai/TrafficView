@@ -1,15 +1,15 @@
 # TrafficView 项目状态
 
-> 最后更新：2026-11-30
+> 最后更新：2026-12-03
 > 当前里程碑：M0–M4 已完成（M2/M3 有少量真机项未覆盖），M5 进行中（Task 2 完成但性能预算未达标；Task 3 的 deb 部分完成，rpm/AppImage 未做）
-> 当前版本：1.5.0（历史页月历样式更新）
+> 当前版本：1.5.1（流量日历星期标题显示修复）
 
 ## 一句话
 
 采集、D-Bus 守护进程、X11/Wayland 悬浮窗、托盘、GTK4 设置界面与历史/告警均已实现，
 并在 Cinnamon/X11、Ubuntu 26.04 LTS（GNOME 50.1 / Wayland）实机跑通；版本已统一到
-1.5.0，设置界面「历史」页提供流量月历与今日/本周/本月汇总，月历使用日期背景水印、
-浅色格背景与上下行分色条形；「关于」页可检查 GitHub Releases 是否有新版本（只检查
+1.5.1，设置界面「历史」页提供流量月历与今日/本周/本月汇总，月历使用日期背景水印、
+浅色格背景与上下行分色条形，星期标题恢复默认正文字号并提高对比度；「关于」页可检查 GitHub Releases 是否有新版本（只检查
 与跳转），GUI 支持中英文，Debian 主包脚本与发行说明已就绪。剩余发布工程是 daemon
 稳态 CPU 0.400% 未达 0.3% 预算、rpm/AppImage，以及完整文档与提交。
 
@@ -24,14 +24,13 @@
 | M4 高级指标 | 完成 | GPU/eBPF 无硬件实测；`process-ebpf` 为空占位 feature，`backend=ebpf` 恒降级 |
 | M5 发布工程 | 进行中 | Task 2 完成（Step 4 未达标）；Task 3 完成 deb（rpm/AppImage 未做）；Task 4 完成 README/发行说明，专页文档未写；Task 1 未开始 |
 
-## 1.5.0 发布物
+## 1.5.1 发布物
 
-- 版本：根 workspace 与 `frontends/settings` 均为 `1.5.0`
-- 产物（执行 `./packaging/build-deb.sh` 后生成）：`dist/trafficview_1.5.0-1_amd64.deb`
+- 版本：根 workspace 与 `frontends/settings` 均为 `1.5.1`
+- 产物（执行 `./packaging/build-deb.sh` 后生成）：`dist/trafficview_1.5.1-1_amd64.deb`
   与 `dist/SHA256SUMS`
-- 构建结果：7,360,864 字节，Installed-Size 25,956；`dpkg-deb -I` 显示 Version
-  `1.5.0-1`，`sha256sum -c` 通过；SHA256 为
-  `fd20f70948a7b8fe919bab025614f9b4354cf5f338160bb36a4ef169614b91dc`
+- 构建结果：release 构建、deb 打包与校验通过；包版本为 `1.5.1-1`，架构为
+  `amd64`。最终包大小、依赖以 `dpkg-deb -I` 为准，SHA256 见 `dist/SHA256SUMS`。
 - 打包方式：`packaging/build-deb.sh` + `dpkg-deb`，不依赖 debhelper/cargo-deb；
   依赖由 `dpkg-shlibdeps` 从暂存区二进制推导
 - 包内容：`trafficview` / `trafficviewd` / `trafficview-settings` 三个程序、systemd
@@ -39,6 +38,9 @@
   入口、hicolor 图标、README/dbus-v1/copyright/changelog
 - 不包含：eBPF/AF_PACKET 特权 helper、对应 system 单元与 `com.trafficview.Ebpf1.conf`；
   选到这些后端时由 daemon 按不可用降级
+- 1.5.1 相对 1.5.0：修复流量日历「周三」「周五」标题细横笔画显示不清晰；
+  移除 caption 小字号，恢复随系统设置缩放的默认正文字号，并使用 0.85 不透明度
+  的专用样式。仅设置界面变化，已有配置与历史数据无需迁移
 - 1.5.0 相对 1.4.0：设置界面「历史」页月历视觉更新。日期数字改为格子中央的浅色
   背景水印，每个日期格增加浅色背景；日期格上方显示上传、下方显示下载，悬停整个
   格子统一显示日期、星期、上传与下载；无数据日期不再显示占位横线和空条；修复
@@ -65,7 +67,7 @@
   卸载清理命令
 - 1.1.1 相对 1.1.0：默认主题改 dark；设置界面新增「关于」页；CPU/GPU 温度默认
   内联显示；文档更正发行版支持范围
-- 发行说明：`docs/releases/1.5.0.md`（1.4.x / 1.3.x / 1.2.x / 1.1.x / 1.0.x 见 `docs/releases/`）
+- 发行说明：`docs/releases/1.5.1.md`（1.5.0 / 1.4.x / 1.3.x / 1.2.x / 1.1.x / 1.0.x 见 `docs/releases/`）
 
 启动链：登录时 `/etc/xdg/autostart/trafficview-session.desktop` 调用
 `/usr/libexec/trafficview-session`，依次确保 daemon 在跑、等待 `com.trafficview.Daemon1`
@@ -110,6 +112,14 @@ cargo build --manifest-path frontends/settings/Cargo.toml   # 设置界面（独
 
 设置界面查找顺序：与 `trafficview` 同目录 → `PATH`。本地调试需要软链：
 `ln -sf ../../frontends/settings/target/debug/trafficview-settings target/release/trafficview-settings`（`target/` 不入库，打包时两二进制同装 `/usr/bin`）。
+
+## 最近验收（2026-12-03，1.5.1）
+
+- 根 workspace 与设置界面独立 workspace 的格式检查、Clippy（`-D warnings`）
+  和测试通过；设置界面 50 项测试通过。
+- `./packaging/build-deb.sh` 完成 release 构建、deb 打包与 SHA256 校验。
+- 星期标题已改为默认正文字号，保留较高对比度；安装后「周三」「周五」的显示
+  效果待用户实机确认，Linux Mint 与 Ubuntu 等其他环境本版未复测。
 
 ## 最近验收（2026-11-30，1.5.0）
 
@@ -289,10 +299,10 @@ b2f1b7e chore(release): 发布 1.2.0
 
 ## 从这里继续
 
-1. **完成 1.5.0 发布**：`./packaging/build-deb.sh` 产出 `dist/trafficview_1.5.0-1_amd64.deb`，
-   安装后复核历史页月历样式；推送 `master`，打 tag `v1.5.0`，上传 deb 与 `SHA256SUMS`
+1. **完成 1.5.1 发布**：`./packaging/build-deb.sh` 产出 `dist/trafficview_1.5.1-1_amd64.deb`，
+   安装后复核流量日历「周三」「周五」标题；推送 `master`，打 tag `v1.5.1`，上传 deb 与 `SHA256SUMS`
    到 GitHub Release。
-2. **重装并复核最新包**：`sudo dpkg -i dist/trafficview_1.5.0-1_amd64.deb`，确认启动菜单
+2. **重装并复核最新包**：`sudo dpkg -i dist/trafficview_1.5.1-1_amd64.deb`，确认启动菜单
    同时有 `TrafficView` 与 `TrafficView Settings`、重复点击不产生第二份托盘/悬浮窗、
    托盘子菜单与静态图标正常、悬浮窗拖动跟手、注销重登后自启动正常；并验证
    `language` 在 auto/zh/en 下的托盘、通知与设置界面表现；随后复跑完整质量门。
