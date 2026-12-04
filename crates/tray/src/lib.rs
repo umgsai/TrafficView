@@ -231,19 +231,28 @@ impl Model {
                     ));
                 }
                 if !s.temps.is_empty() {
-                    let parts: Vec<String> = s
+                    // 温度传感器较多时每 3 个一行，直接换行、顶格左对齐（不缩进）。
+                    // Cinnamon 的 tooltip 用比例字体，空格宽度无法与「温度：」等
+                    // 中文标签对齐，缩进反而显得错位，故不缩进。
+                    let lines: Vec<String> = s
                         .temps
-                        .iter()
-                        .map(|t| {
-                            let value = format!("{:.0}", t.celsius);
-                            i18n::trf(
-                                self.lang,
-                                "tray.tooltip.temp_sensor",
-                                &[("label", &t.label), ("value", &value)],
-                            )
+                        .chunks(3)
+                        .map(|chunk| {
+                            chunk
+                                .iter()
+                                .map(|t| {
+                                    let value = format!("{:.0}", t.celsius);
+                                    i18n::trf(
+                                        self.lang,
+                                        "tray.tooltip.temp_sensor",
+                                        &[("label", &t.label), ("value", &value)],
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join(" · ")
                         })
                         .collect();
-                    let value = parts.join(" · ");
+                    let value = lines.join("\n");
                     body.push(i18n::trf(
                         self.lang,
                         "tray.tooltip.temp",
