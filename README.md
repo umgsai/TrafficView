@@ -3,8 +3,9 @@
 Linux 桌面实时流量与系统负载监控。核心是一个只读 `/proc`、`sysfs` 与 netlink 的守护进程，
 通过 D-Bus 对外提供数据；悬浮窗、托盘、命令行和设置界面都只订阅 D-Bus，不各自读系统文件。
 
-当前版本 **1.5.1**：修复流量日历「周三」「周五」标题细横笔画显示不清晰的问题。
-详见 [1.5.1 发行说明](docs/releases/1.5.1.md)。
+当前版本 **1.5.2**：修复托盘图标在 StatusNotifierWatcher 晚就绪或重启后消失的问题，
+并调整托盘提示文字格式（分隔符统一为「·」，温度传感器每行最多 3 个自动换行）。
+详见 [1.5.2 发行说明](docs/releases/1.5.2.md)。
 
 ## 当前能力
 
@@ -54,12 +55,12 @@ sudo apt install libgtk-4-dev libadwaita-1-dev   # Debian/Ubuntu
 
 - **Deepin 25**（amd64，本机日常使用与构建）
 - **Linux Mint 22.3**（amd64，Cinnamon/X11）：1.1.1 包实机安装运行通过；
-  1.2.0 源码构建与质量门通过，悬浮窗乱码修复经渲染复核；1.3.0–1.5.1 未经该环境验证
+  1.2.0 源码构建与质量门通过，悬浮窗乱码修复经渲染复核；1.3.0–1.5.2 未经该环境验证
 - **Ubuntu 26.04 LTS**（amd64，GNOME 50.1 / Wayland，VirtualBox）：1.2.0 包
   安装运行通过；悬浮窗经 Xwayland 使用 X11 后端，显示、拖动、退出重开后位置恢复，
   会话自启动、托盘、设置界面均正常。1.2.1 收编同一组 Wayland/GNOME 修复
 
-deb 包硬依赖（1.5.1 由 Deepin 25 构建）：`libc6 (>= 2.35)`、`libglib2.0-0 (>= 2.54.0)`、
+deb 包硬依赖（1.5.2 由 Deepin 25 构建）：`libc6 (>= 2.35)`、`libglib2.0-0 (>= 2.54.0)`、
 `libgtk-4-1 (>= 4.12.0)`、`libadwaita-1-0 (>= 1.4~beta)`、`libcairo2`、`libgcc-s1`。
 依赖由 `dpkg-shlibdeps` 在构建机推导；在 Ubuntu 24.04+ / Debian 13+ 上重建会得到
 t64 命名的 `libglib2.0-0t64`。其它发行版的实际状态：
@@ -81,7 +82,7 @@ t64 命名的 `libglib2.0-0t64`。其它发行版的实际状态：
 
 ```bash
 ./packaging/build-deb.sh
-sudo dpkg -i dist/trafficview_1.5.1-1_amd64.deb
+sudo dpkg -i dist/trafficview_1.5.2-1_amd64.deb
 ```
 
 `build-deb.sh` 依次执行 fmt、clippy、测试（含独立的设置界面 workspace）与 release 构建，
@@ -89,7 +90,7 @@ sudo dpkg -i dist/trafficview_1.5.1-1_amd64.deb
 自启动条目、桌面入口、图标与文档，不含 eBPF/AF_PACKET 特权 helper。安装后 daemon、
 托盘与悬浮窗由 `/usr/libexec/trafficview-session` 在登录时启动（X11 与 Wayland 会话均会
 拉起悬浮窗）；也可以 `systemctl --user enable --now trafficviewd` 把 daemon 交给 systemd 托管。
-发行说明见 [docs/releases/1.5.1.md](docs/releases/1.5.1.md)。
+发行说明见 [docs/releases/1.5.2.md](docs/releases/1.5.2.md)。
 
 ### 卸载
 
@@ -140,7 +141,7 @@ cargo build --manifest-path frontends/settings/Cargo.toml
 ### 在 arm64 上构建
 
 `build-deb.sh` 用 `dpkg --print-architecture` 决定包架构，在 arm64 机器上直接构建即可，
-产物为 `dist/trafficview_1.5.1-1_arm64.deb`：
+产物为 `dist/trafficview_1.5.2-1_arm64.deb`：
 
 ```bash
 sudo apt install build-essential pkg-config dpkg-dev libgtk-4-dev libadwaita-1-dev
@@ -325,6 +326,10 @@ Ubuntu 26.04 LTS（GNOME 50.1 / Wayland）环境里实机验证过：
   背景水印、浅色格背景、上行在上/下行在下的顺序，以及上行浅蓝/下行深蓝的条形
 - 星期标题修复（1.5.1）：根 workspace 与设置界面的格式、Clippy 和测试通过，
   release 构建、deb 打包与校验通过；安装后的「周三」「周五」显示效果待实机确认
+- 托盘补注册修复（1.5.2）：根 workspace 与设置界面的格式、Clippy 和测试通过，
+  release 构建、deb 打包与校验通过；安装后 watcher 晚就绪 / 重启场景的图标恢复待实机确认
+- 托盘提示格式（1.5.2）：分隔符统一为「·」，温度传感器每行最多 3 个自动换行；
+  Linux Mint（Cinnamon）上经实际运行截图确认
 - Debian 主包（1.2.1）：Ubuntu 26.04 LTS / amd64 上构建、质量门通过；1.2.0 包在
   Deepin 25 上 `dpkg -i` 安装，启动菜单、会话自启动、daemon 与设置界面均可用
 - 悬浮窗布局（1.2.1）：基准宽度 232px、双列 4:3 分配，超长文本列尾裁剪不再折行，

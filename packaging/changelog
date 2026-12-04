@@ -1,3 +1,17 @@
+trafficview (1.5.2-1) unstable; urgency=medium
+
+  * 修复托盘图标在 StatusNotifierWatcher 晚于托盘就绪（如登录时 Cinnamon 的
+    watcher 启动较慢）或 Cinnamon 重启更换 watcher 实例后永久消失的问题：
+    改为按 watcher 的 D-Bus name owner 变化检测并重试注册，注册成功后刷新
+    图标、提示与标题。
+  * 调整托盘提示文字格式：分隔符统一为「·」（原为两个空格或 @），CPU 频率
+    显示为「 · <频率> MHz」；温度传感器较多时每行最多 3 个自动换行，不再
+    全部挤在一行。只影响显示，数值与采集不变；提示的对齐方式由桌面环境决定，
+    本次未改变。
+  * 以上两项均不涉及守护进程行为、D-Bus 契约、配置格式与 SQLite schema 变更。
+
+ -- TrafficView Maintainers <maintainers@trafficview.invalid>  Fri, 04 Dec 2026 21:10:00 +0800
+
 trafficview (1.5.1-1) unstable; urgency=medium
 
   * 修复设置界面「流量日历」页周三、周五表头细横笔画显示不清晰：移除
