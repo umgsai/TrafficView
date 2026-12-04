@@ -833,8 +833,18 @@ async fn run_async() -> Result<()> {
         .await?;
     let service = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
     connection.request_name(service.as_str()).await?;
-    register_with_watcher(&connection, &service).await;
-    eprintln!("tray: registered as {service}");
+    let bus = zbus::fdo::DBusProxy::new(&connection)
+        .await
+        .context("cannot query the session bus")?;
+    // 登录时 Cinnamon 的 StatusNotifierWatcher 可能比托盘晚就绪，重启 Cinnamon
+    // 后 watcher 也会换实例；只在启动时注册一次会导致图标永久消失，按 owner 变化补注册。
+    let mut watcher_owner = bus.get_name_owner(watcher_name()).await.ok();
+    let mut registered = register_with_watcher(&connection, &service).await;
+    if registered {
+        eprintln!("tray: registered as {service}");
+    } else {
+        eprintln!("tray: StatusNotifierWatcher not ready; will retry");
+    }
 
     let proxy = Daemon1Proxy::new(&connection)
         .await
@@ -889,6 +899,18 @@ async fn run_async() -> Result<()> {
                 seconds += 1;
                 if !seconds.is_multiple_of(5) {
                     continue;
+                }
+                // watcher 晚于托盘启动、或 Cinnamon 重启换了 watcher 实例时补注册。
+                let owner = bus.get_name_owner(watcher_name()).await.ok();
+                let owner_changed = owner.as_ref() != watcher_owner.as_ref();
+                watcher_owner = owner;
+                if watcher_owner.is_some() && (!registered || owner_changed) {
+                    registered = register_with_watcher(&connection, &service).await;
+                    if registered {
+                        let _ = StatusNotifierItem::new_icon(&item_context).await;
+                        let _ = StatusNotifierItem::new_tool_tip(&item_context).await;
+                        let _ = StatusNotifierItem::new_title(&item_context).await;
+                    }
                 }
                 // 5 秒内发现 daemon 消失并切换为断开状态。
                 match proxy.get_snapshot().await {
@@ -958,7 +980,7 @@ async fn refresh_config(proxy: &Daemon1Proxy<'_>, model: &Arc<RwLock<Model>>) {
     model.lang = lang;
 }
 
-async fn register_with_watcher(connection: &zbus::Connection, service: &str) {
+async fn register_with_watcher(connection: &zbus::Connection, service: &str) -> bool {
     let reply = connection
         .call_method(
             Some(WATCHER),
@@ -969,9 +991,9 @@ async fn register_with_watcher(connection: &zbus::Connection, service: &str) {
         )
         .await;
     if reply.is_ok() {
-        return;
+        return true;
     }
-    if let Err(error) = connection
+    match connection
         .call_method(
             Some(WATCHER),
             WATCHER_PATH,
@@ -981,7 +1003,18 @@ async fn register_with_watcher(connection: &zbus::Connection, service: &str) {
         )
         .await
     {
-        eprintln!("tray: StatusNotifierWatcher unavailable: {error:#}");
+        Ok(_) => true,
+        Err(error) => {
+            eprintln!("tray: StatusNotifierWatcher unavailable: {error:#}");
+            false
+        }
+    }
+}
+
+fn watcher_name() -> zbus::names::BusName<'static> {
+    match zbus::names::BusName::try_from(WATCHER) {
+        Ok(name) => name,
+        Err(_) => unreachable!("static watcher bus name is valid"),
     }
 }
 
