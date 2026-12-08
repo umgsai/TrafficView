@@ -3,15 +3,15 @@
 Linux 桌面实时流量与系统负载监控。核心是一个只读 `/proc`、`sysfs` 与 netlink 的守护进程，
 通过 D-Bus 对外提供数据；悬浮窗、托盘、命令行和设置界面都只订阅 D-Bus，不各自读系统文件。
 
-当前版本 **1.5.2**：修复托盘图标在 StatusNotifierWatcher 晚就绪或重启后消失的问题，
-并调整托盘提示文字格式（分隔符统一为「·」，温度传感器每行最多 3 个自动换行）。
-详见 [1.5.2 发行说明](docs/releases/1.5.2.md)。
+当前版本 **1.6.0**：悬浮窗第三行右侧新增实际已用内存 / 总内存，
+与 MEM 百分比同色、同列对齐；右侧整列向左微调，改善布局与容量文本显示。
+详见 [1.6.0 发行说明](docs/releases/1.6.0.md)。
 
 ## 当前能力
 
 - **悬浮窗**（X11；Wayland 下 KDE/wlroots 走 layer-shell，GNOME 优先经 Xwayland
   使用 X11 窗口，缺少 Xwayland 时降级为普通窗口）：
-  上下行速率、CPU（可内联温度）、内存、GPU（可内联温度）等显示项；
+  上下行速率、CPU（可内联温度）、内存使用率与已用/总容量、GPU（可内联温度）等显示项；
   可拖动、悬停穿透、调透明度、置顶，皮肤用 TOML 描述，支持阈值变色。
 - **托盘**（StatusNotifierItem + DBusMenu）：暂停/恢复、显示/隐藏悬浮窗、切换网卡、
   打开设置界面或配置文件、退出。
@@ -82,7 +82,7 @@ t64 命名的 `libglib2.0-0t64`。其它发行版的实际状态：
 
 ```bash
 ./packaging/build-deb.sh
-sudo dpkg -i dist/trafficview_1.5.2-1_amd64.deb
+sudo dpkg -i dist/trafficview_1.6.0-1_amd64.deb
 ```
 
 `build-deb.sh` 依次执行 fmt、clippy、测试（含独立的设置界面 workspace）与 release 构建，
@@ -90,7 +90,7 @@ sudo dpkg -i dist/trafficview_1.5.2-1_amd64.deb
 自启动条目、桌面入口、图标与文档，不含 eBPF/AF_PACKET 特权 helper。安装后 daemon、
 托盘与悬浮窗由 `/usr/libexec/trafficview-session` 在登录时启动（X11 与 Wayland 会话均会
 拉起悬浮窗）；也可以 `systemctl --user enable --now trafficviewd` 把 daemon 交给 systemd 托管。
-发行说明见 [docs/releases/1.5.2.md](docs/releases/1.5.2.md)。
+发行说明见 [docs/releases/1.6.0.md](docs/releases/1.6.0.md)。
 
 ### 卸载
 
@@ -141,7 +141,7 @@ cargo build --manifest-path frontends/settings/Cargo.toml
 ### 在 arm64 上构建
 
 `build-deb.sh` 用 `dpkg --print-architecture` 决定包架构，在 arm64 机器上直接构建即可，
-产物为 `dist/trafficview_1.5.2-1_arm64.deb`：
+产物为 `dist/trafficview_1.6.0-1_arm64.deb`：
 
 ```bash
 sudo apt install build-essential pkg-config dpkg-dev libgtk-4-dev libadwaita-1-dev

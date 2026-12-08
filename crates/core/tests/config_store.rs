@@ -53,3 +53,26 @@ fn save_round_trips_and_leaves_no_temp_files() {
         .collect();
     assert!(leftovers.is_empty(), "unexpected files: {leftovers:?}");
 }
+
+#[test]
+fn legacy_gpu_layout_gains_capacity_and_preserves_hidden_preference() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ConfigStore::at(dir.path().join("config.toml"));
+    let mut config = Config::default();
+    config
+        .overlay
+        .items
+        .retain(|item| item.id != "mem_capacity");
+    store.save(&config).unwrap();
+    let mut upgraded = store.load().unwrap();
+    let index = upgraded
+        .overlay
+        .items
+        .iter()
+        .position(|item| item.id == "gpu")
+        .unwrap();
+    assert_eq!(upgraded.overlay.items[index + 1].id, "mem_capacity");
+    upgraded.overlay.items[index + 1].visible = false;
+    store.save(&upgraded).unwrap();
+    assert_eq!(store.load().unwrap(), upgraded);
+}

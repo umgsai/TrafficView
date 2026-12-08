@@ -26,6 +26,8 @@ pub const BASE_DPI: u32 = 96;
 const ROW_HEIGHT: f32 = 22.0;
 const PADDING: f32 = 8.0;
 const GAP: f32 = 8.0;
+/// Shift the right column inward while keeping the left column text width.
+const RIGHT_COLUMN_INSET: f32 = 6.0;
 const BASE_WIDTH: f32 = 232.0;
 /// 左列占可用宽度的比例；左列文本含“使用率 + 温度”，比右列更宽。
 const LEFT_COLUMN_RATIO: f32 = 4.0 / 7.0;
@@ -495,10 +497,11 @@ pub fn layout(items: &[DisplayItem], snapshot: &Snapshot, dpi: u32) -> Layout {
     let row_height = ROW_HEIGHT * scale;
     let padding = PADDING * scale;
     let gap = GAP * scale;
-    // 左列承载“使用率 + 温度”这类较宽文本，按 2:1 分配；右列只需容纳速率与百分比。
+    // 左列承载“使用率 + 温度”这类较宽文本，按 4:3 分配；右列容纳速率、百分比与内存容量。
     let usable = width - padding * 2.0 - gap;
     let left_width = (usable * LEFT_COLUMN_RATIO).round();
-    let right_width = usable - left_width;
+    let right_inset = RIGHT_COLUMN_INSET * scale;
+    let right_width = usable - left_width + right_inset;
 
     let visible_items: Vec<&DisplayItem> = items
         .iter()
@@ -519,7 +522,7 @@ pub fn layout(items: &[DisplayItem], snapshot: &Snapshot, dpi: u32) -> Layout {
         let (x, item_width) = if col == 0 {
             (padding, left_width)
         } else {
-            (padding + left_width + gap, right_width)
+            (padding + left_width + gap - right_inset, right_width)
         };
         let y = padding + row as f32 * row_height;
         layout_items.push(LayoutItem {
@@ -548,6 +551,7 @@ pub fn value_text(id: &str, snapshot: &Snapshot) -> String {
         "net_down" => format_rate(snapshot.net.rx_bps),
         "cpu" => format!("{:.0}%", snapshot.cpu.total_pct),
         "mem" => format!("{:.0}%", snapshot.mem.used_pct),
+        "mem_capacity" => value::format_memory_capacity(snapshot),
         "cpu_temp" => snapshot
             .cpu_temp
             .map(|celsius| format!("{celsius:.0}°C"))
@@ -1308,7 +1312,7 @@ mod tests {
     }
 
     #[test]
-    fn columns_use_four_to_three_split() {
+    fn right_column_moves_inward_and_keeps_right_padding() {
         let items = Config::default().overlay.items;
         let layout = layout(&items, &snapshot(), 96);
         let left = layout
@@ -1321,12 +1325,9 @@ mod tests {
             .iter()
             .find(|item| item.id == "net_down")
             .expect("right column item");
-        assert!(
-            (left.width / right.width - 4.0 / 3.0).abs() < 0.1,
-            "左列 {} 与右列 {} 不是 4:3",
-            left.width,
-            right.width
-        );
+        let original_x = PADDING + left.width + GAP;
+        assert_eq!(right.x, original_x - RIGHT_COLUMN_INSET);
+        assert!(left.x + left.width <= right.x);
         assert!(left.x < right.x);
         // 右列尾部贴住右侧内边距，右侧不留空。
         assert!((right.x + right.width - (layout.width as f32 - PADDING)).abs() < 1.5);
@@ -1401,6 +1402,21 @@ mod tests {
         let with_gpu = layout(&items, &snapshot, 96);
         assert_eq!(with_gpu.items.len(), 1);
         assert_eq!(with_gpu.items[0].text, "GPU 12%  55°C");
+        snapshot.mem.total = 16 * 1024_u64.pow(3);
+        snapshot.mem.available = 9 * 1024_u64.pow(3);
+        let full = layout(&Config::default().overlay.items, &snapshot, 96);
+        let gpu = full.items.iter().find(|item| item.id == "gpu").unwrap();
+        let capacity = full
+            .items
+            .iter()
+            .find(|item| item.id == "mem_capacity")
+            .unwrap();
+        let mem = full.items.iter().find(|item| item.id == "mem").unwrap();
+        assert_eq!(capacity.text, "7.0/16 GiB");
+        assert_eq!(capacity.y, gpu.y);
+        assert_eq!(capacity.x, mem.x);
+        assert_eq!(capacity.color, mem.color);
+        assert_eq!(full.items.len(), 6);
 
         snapshot.gpu.as_mut().unwrap().temp_celsius = None;
         let without_temp = layout(&items, &snapshot, 96);

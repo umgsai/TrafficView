@@ -318,6 +318,14 @@ fn default_items() -> Vec<DisplayItem> {
             color: "#B197FC".into(),
             visible: true,
         },
+        DisplayItem {
+            id: "mem_capacity".into(),
+            label: String::new(),
+            unit: "GiB".into(),
+            format: "{value}".into(),
+            color: "#FFA8A8".into(),
+            visible: true,
+        },
     ]
 }
 
@@ -522,7 +530,27 @@ impl ConfigStore {
 
     pub fn load(&self) -> Result<Config, ConfigError> {
         let text = fs::read_to_string(&self.path)?;
-        let config: Config = toml::from_str(&text)?;
+        let mut config: Config = toml::from_str(&text)?;
+        // Upgrade existing GPU layouts while retaining an explicit hidden capacity item.
+        if !config
+            .overlay
+            .items
+            .iter()
+            .any(|item| item.id == "mem_capacity")
+        {
+            if let Some(index) = config
+                .overlay
+                .items
+                .iter()
+                .position(|item| item.id == "gpu")
+            {
+                let capacity = default_items()
+                    .into_iter()
+                    .find(|item| item.id == "mem_capacity")
+                    .unwrap();
+                config.overlay.items.insert(index + 1, capacity);
+            }
+        }
         config.validate().map_err(ConfigError::Invalid)?;
         Ok(config)
     }
@@ -660,7 +688,15 @@ mod tests {
                 .iter()
                 .map(|i| i.id.as_str())
                 .collect::<Vec<_>>(),
-            ["net_up", "net_down", "cpu", "mem", "cpu_temp", "gpu"]
+            [
+                "net_up",
+                "net_down",
+                "cpu",
+                "mem",
+                "cpu_temp",
+                "gpu",
+                "mem_capacity"
+            ]
         );
     }
 

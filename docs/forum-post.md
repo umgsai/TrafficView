@@ -4,10 +4,9 @@
 
 ![悬浮窗与托盘](https://raw.githubusercontent.com/umgsai/TrafficView/master/docs/images/overlay.png)
 
-当前版本 **v1.5.2**，已提供 amd64 的 deb 包。本次修复托盘图标在
-StatusNotifierWatcher 晚就绪或重启后消失的问题，升级后注销重登使新托盘逻辑生效。
-同时调整了托盘提示文字的格式：分隔符统一为「·」，温度传感器较多时每行最多
-3 个自动换行。
+当前版本 **v1.6.0**，提供 amd64 的 deb 包。本次为悬浮窗补充已用内存 / 总内存，
+第三行右侧与 MEM 使用率同列、同色，并将右侧整列适当左移。
+详见 [1.6.0 发行说明](releases/1.6.0.md)。
 
 ## 为什么又造一个轮子
 
@@ -20,7 +19,7 @@ Windows 下 TrafficMonitor 几乎是装机必备：桌面角落一行实时上�
 
 于是干脆自己写一个：常驻悬浮窗 + 托盘 + 历史统计 + 告警，同时把数据以 D-Bus 和多种格式开放给别的面板消费。
 
-## 现在能用的功能（v1.5.2）
+## 现在能用的功能（v1.6.0）
 
 ### 悬浮窗
 
@@ -121,7 +120,7 @@ CPU 这一项差一点点达标，5s 采样对照是 0.133%，说明单次采样
 Debian / Ubuntu / Deepin：
 
 ```bash
-sudo dpkg -i trafficview_1.5.2-1_amd64.deb
+sudo dpkg -i trafficview_1.6.0-1_amd64.deb
 ```
 
 安装后登录时由 `/usr/libexec/trafficview-session` 拉起 daemon、托盘和悬浮窗（X11 与 Wayland 都会拉起）；也可以交给 systemd：

@@ -1,3 +1,14 @@
+trafficview (1.6.0-1) unstable; urgency=medium
+
+  * 悬浮窗第三行右侧新增已用内存 / 总内存，与 MEM 使用率同色、同列对齐。
+    容量使用统一二进制单位，已用量与百分比遵循相同的内存统计口径。
+  * 右侧整列累计向左移动约 12px（96 DPI），保持三行对齐。
+  * 已有 GPU 布局自动补充 mem_capacity 显示项，保留显式隐藏偏好；
+    设置界面默认配置同步更新。
+  * 根 workspace 与设置界面版本统一升级至 1.6.0，更新发布及安装文档。
+
+ -- TrafficView Maintainers <maintainers@trafficview.invalid>  Tue, 08 Dec 2026 18:00:00 +0800
+
 trafficview (1.5.2-1) unstable; urgency=medium
 
   * 修复托盘图标在 StatusNotifierWatcher 晚于托盘就绪（如登录时 Cinnamon 的

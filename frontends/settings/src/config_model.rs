@@ -145,6 +145,14 @@ fn default_items() -> Vec<UiItem> {
             color: "#B197FC".into(),
             visible: true,
         },
+        UiItem {
+            id: "mem_capacity".into(),
+            label: String::new(),
+            unit: "GiB".into(),
+            format: "{value}".into(),
+            color: "#FFA8A8".into(),
+            visible: true,
+        },
     ]
 }
 

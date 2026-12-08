@@ -10,8 +10,15 @@ use trafficview_core::{
     Snapshot,
 };
 
-pub const BUILTIN_IDS: [&str; 7] = [
-    "net_up", "net_down", "cpu", "mem", "cpu_temp", "gpu", "gpu_temp",
+pub const BUILTIN_IDS: [&str; 8] = [
+    "net_up",
+    "net_down",
+    "cpu",
+    "mem",
+    "mem_capacity",
+    "cpu_temp",
+    "gpu",
+    "gpu_temp",
 ];
 
 pub fn is_known_id(id: &str) -> bool {
@@ -25,7 +32,7 @@ pub fn is_known_id(id: &str) -> bool {
 pub fn is_available(id: &str, snapshot: &Snapshot) -> bool {
     match id {
         "cpu_temp" => snapshot.cpu_temp.is_some(),
-        "gpu" => snapshot.gpu.is_some(),
+        "gpu" | "mem_capacity" => snapshot.gpu.is_some(),
         "gpu_temp" => snapshot
             .gpu
             .as_ref()
@@ -41,6 +48,7 @@ pub fn numeric_value(id: &str, snapshot: &Snapshot) -> Option<f64> {
         "net_down" => Some(snapshot.net.rx_bps as f64),
         "cpu" => Some(f64::from(snapshot.cpu.total_pct)),
         "mem" => Some(f64::from(snapshot.mem.used_pct)),
+        "mem_capacity" => Some(snapshot.mem.total.saturating_sub(snapshot.mem.available) as f64),
         "cpu_temp" => snapshot.cpu_temp.map(f64::from),
         "gpu" => snapshot.gpu.as_ref().map(|gpu| f64::from(gpu.util_pct)),
         "gpu_temp" => snapshot
@@ -68,6 +76,7 @@ pub fn display_value(id: &str, snapshot: &Snapshot, units: RateUnit, format: &st
         return "--".into();
     };
     let text = match id {
+        "mem_capacity" => format_memory_capacity(snapshot),
         "net_up" => format_rate_with_units(snapshot.net.tx_bps, units),
         "net_down" => format_rate_with_units(snapshot.net.rx_bps, units),
         "cpu" | "mem" | "gpu" => format!("{value:.1}%"),
@@ -111,6 +120,30 @@ pub fn expand_temp_template(format: &str, value: &str, snapshot: &Snapshot) -> O
     Some(expanded.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
+/// Used and total memory share a binary unit selected from the total capacity.
+pub fn format_memory_capacity(snapshot: &Snapshot) -> String {
+    let total = snapshot.mem.total;
+    if total == 0 {
+        return "--".into();
+    }
+    let units = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut divisor = 1.0;
+    let mut unit = 0;
+    while total as f64 / divisor >= 1024.0 && unit < units.len() - 1 {
+        divisor *= 1024.0;
+        unit += 1;
+    }
+    let used = snapshot.mem.total.saturating_sub(snapshot.mem.available);
+    let total_text = format!("{:.1}", total as f64 / divisor);
+    let total_text = total_text.strip_suffix(".0").unwrap_or(&total_text);
+    format!(
+        "{:.1}/{} {}",
+        used as f64 / divisor,
+        total_text,
+        units[unit]
+    )
+}
+
 fn format_rate_with_units(bytes_per_sec: u64, units: RateUnit) -> String {
     match units {
         RateUnit::Bytes => format_rate(bytes_per_sec),
@@ -122,6 +155,19 @@ fn format_rate_with_units(bytes_per_sec: u64, units: RateUnit) -> String {
 mod tests {
     use super::*;
     use trafficview_core::{config::RateUnit, CpuSample, GpuSample, MemSample, NetSample};
+
+    #[test]
+    fn memory_capacity_uses_available_memory_and_shared_binary_units() {
+        let mut sample = snapshot();
+        sample.mem.total = 16 * 1024_u64.pow(3);
+        sample.mem.available = 9 * 1024_u64.pow(3);
+        assert_eq!(format_memory_capacity(&sample), "7.0/16 GiB");
+        sample.mem.total = 1536 * 1024_u64.pow(2);
+        sample.mem.available = 1024_u64.pow(3);
+        assert_eq!(format_memory_capacity(&sample), "0.5/1.5 GiB");
+        sample.mem.total = 0;
+        assert_eq!(format_memory_capacity(&sample), "--");
+    }
 
     fn snapshot() -> Snapshot {
         Snapshot::new(

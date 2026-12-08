@@ -1,14 +1,14 @@
 # TrafficView 项目状态
 
-> 最后更新：2026-12-04
+> 最后更新：2026-12-08
 > 当前里程碑：M0–M4 已完成（M2/M3 有少量真机项未覆盖），M5 进行中（Task 2 完成但性能预算未达标；Task 3 的 deb 部分完成，rpm/AppImage 未做）
-> 当前版本：1.5.2（托盘 watcher 晚就绪/重启后补注册修复，托盘提示文字格式调整）
+> 当前版本：1.6.0（悬浮窗内存容量与右列布局优化）
 
 ## 一句话
 
 采集、D-Bus 守护进程、X11/Wayland 悬浮窗、托盘、GTK4 设置界面与历史/告警均已实现，
 并在 Cinnamon/X11、Ubuntu 26.04 LTS（GNOME 50.1 / Wayland）实机跑通；版本已统一到
-1.5.2，设置界面「历史」页提供流量月历与今日/本周/本月汇总，月历使用日期背景水印、
+1.6.0，设置界面「历史」页提供流量月历与今日/本周/本月汇总，月历使用日期背景水印、
 浅色格背景与上下行分色条形，星期标题恢复默认正文字号并提高对比度；「关于」页可检查 GitHub Releases 是否有新版本（只检查
 与跳转），GUI 支持中英文，Debian 主包脚本与发行说明已就绪。剩余发布工程是 daemon
 稳态 CPU 0.400% 未达 0.3% 预算、rpm/AppImage，以及完整文档与提交。
@@ -24,12 +24,12 @@
 | M4 高级指标 | 完成 | GPU/eBPF 无硬件实测；`process-ebpf` 为空占位 feature，`backend=ebpf` 恒降级 |
 | M5 发布工程 | 进行中 | Task 2 完成（Step 4 未达标）；Task 3 完成 deb（rpm/AppImage 未做）；Task 4 完成 README/发行说明，专页文档未写；Task 1 未开始 |
 
-## 1.5.2 发布物
+## 1.6.0 发布物
 
-- 版本：根 workspace 与 `frontends/settings` 均为 `1.5.2`
-- 产物（执行 `./packaging/build-deb.sh` 后生成）：`dist/trafficview_1.5.2-1_amd64.deb`
+- 版本：根 workspace 与 `frontends/settings` 均为 `1.6.0`
+- 产物（执行 `./packaging/build-deb.sh` 后生成）：`dist/trafficview_1.6.0-1_amd64.deb`
   与 `dist/SHA256SUMS`
-- 构建结果：release 构建、deb 打包与校验通过；包版本为 `1.5.2-1`，架构为
+- 构建结果：release 构建、deb 打包与校验通过；包版本为 `1.6.0-1`，架构为
   `amd64`。最终包大小、依赖以 `dpkg-deb -I` 为准，SHA256 见 `dist/SHA256SUMS`。
 - 打包方式：`packaging/build-deb.sh` + `dpkg-deb`，不依赖 debhelper/cargo-deb；
   依赖由 `dpkg-shlibdeps` 从暂存区二进制推导
@@ -38,6 +38,9 @@
   入口、hicolor 图标、README/dbus-v1/copyright/changelog
 - 不包含：eBPF/AF_PACKET 特权 helper、对应 system 单元与 `com.trafficview.Ebpf1.conf`；
   选到这些后端时由 daemon 按不可用降级
+- 1.6.0 相对 1.5.2：第三行右侧新增已用/总内存（统一二进制单位），与 MEM
+  同色对齐；右列累计左移约 12px（96 DPI）。已有 GPU 配置自动补充
+  `mem_capacity` 项，显式关闭该项的配置保持关闭。
 - 1.5.2 相对 1.5.1：修复托盘图标在 StatusNotifierWatcher 晚于托盘就绪（如
   登录时 Cinnamon 的 watcher 启动较慢）或 Cinnamon 重启更换 watcher 实例后
   永久消失的问题；改为按 watcher 的 D-Bus name owner 变化检测并重试注册，
@@ -76,7 +79,7 @@
   卸载清理命令
 - 1.1.1 相对 1.1.0：默认主题改 dark；设置界面新增「关于」页；CPU/GPU 温度默认
   内联显示；文档更正发行版支持范围
-- 发行说明：`docs/releases/1.5.2.md`（1.5.1 / 1.5.0 / 1.4.x / 1.3.x / 1.2.x / 1.1.x / 1.0.x 见 `docs/releases/`）
+- 发行说明：`docs/releases/1.6.0.md`（1.5.1 / 1.5.0 / 1.4.x / 1.3.x / 1.2.x / 1.1.x / 1.0.x 见 `docs/releases/`）
 
 启动链：登录时 `/etc/xdg/autostart/trafficview-session.desktop` 调用
 `/usr/libexec/trafficview-session`，依次确保 daemon 在跑、等待 `com.trafficview.Daemon1`
