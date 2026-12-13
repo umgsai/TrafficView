@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # 构建 TrafficView 的 Debian 包（单个主包）。
 #
-# 不包含 eBPF/AF_PACKET 特权 helper 及其 system 单元、D-Bus 策略：
-# process_traffic.backend 选到这些后端时由 daemon 按“不可用”降级。
+# 自 1.7.0 起收录 AF_PACKET 特权 helper（trafficviewd-ebpf）、它的 system 单元与
+# D-Bus 策略，供「按应用统计」使用；安装后不自动启用，需用户执行一次
+#   sudo systemctl enable --now trafficviewd-afpacket.service
+# eBPF 后端仍未实现，对应单元不打包。
 #
 # 产物：dist/trafficview_<version>-<revision>_<arch>.deb 与 dist/SHA256SUMS
 set -euo pipefail
@@ -37,7 +39,8 @@ fi
 cargo build --workspace --release
 cargo build --manifest-path "$SETTINGS_DIR/Cargo.toml" --release
 
-for bin in target/release/trafficview target/release/trafficviewd "$SETTINGS_BIN"; do
+for bin in target/release/trafficview target/release/trafficviewd target/release/trafficviewd-ebpf \
+    "$SETTINGS_BIN"; do
     [[ -s "$bin" ]] || {
         echo "缺少 release 产物：$bin" >&2
         exit 1
@@ -53,6 +56,12 @@ install -Dm755 packaging/libexec/trafficview-session \
     "$STAGE/usr/libexec/trafficview-session"
 install -Dm644 packaging/systemd/trafficviewd.service \
     "$STAGE/usr/lib/systemd/user/trafficviewd.service"
+# 特权 helper：以 root 运行、只保留 CAP_NET_RAW；安装后不自动启用。
+install -Dm755 target/release/trafficviewd-ebpf "$STAGE/usr/bin/trafficviewd-ebpf"
+install -Dm644 packaging/systemd/trafficviewd-afpacket.service \
+    "$STAGE/usr/lib/systemd/system/trafficviewd-afpacket.service"
+install -Dm644 packaging/dbus/com.trafficview.Ebpf1.conf \
+    "$STAGE/usr/share/dbus-1/system.d/com.trafficview.Ebpf1.conf"
 install -Dm644 packaging/applications/trafficview.desktop \
     "$STAGE/usr/share/applications/trafficview.desktop"
 install -Dm644 packaging/applications/trafficview-settings.desktop \
@@ -95,6 +104,7 @@ EOF
 DEPENDS=$(cd "$SHLIB_DIR" && dpkg-shlibdeps -O \
     "$ROOT/$STAGE/usr/bin/trafficview" \
     "$ROOT/$STAGE/usr/bin/trafficviewd" \
+    "$ROOT/$STAGE/usr/bin/trafficviewd-ebpf" \
     "$ROOT/$STAGE/usr/bin/trafficview-settings" | sed -n 's/^shlibs:Depends=//p')
 [[ -n "$DEPENDS" ]] || {
     echo "dpkg-shlibdeps 未推导出任何依赖" >&2
@@ -115,8 +125,11 @@ Priority: optional
 Description: real-time network traffic and system load monitor
  TrafficView samples /proc, sysfs and netlink in a small D-Bus daemon and
  renders an X11 floating overlay, a StatusNotifierItem tray icon and a
- GTK4 settings window. This package does not include the privileged
- eBPF/AF_PACKET helpers; those backends degrade to unavailable.
+ GTK4 settings window. The optional per-app usage ranking is provided by
+ an AF_PACKET helper that runs as root with CAP_NET_RAW only; it is
+ installed but not enabled until you run
+ "systemctl enable --now trafficviewd-afpacket.service". The eBPF backend
+ is not built and degrades to unavailable.
 EOF
 
 # 5. 校验和清单与构建。

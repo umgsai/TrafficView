@@ -3,9 +3,9 @@
 Linux 桌面实时流量与系统负载监控。核心是一个只读 `/proc`、`sysfs` 与 netlink 的守护进程，
 通过 D-Bus 对外提供数据；悬浮窗、托盘、命令行和设置界面都只订阅 D-Bus，不各自读系统文件。
 
-当前版本 **1.6.0**：悬浮窗第三行右侧新增实际已用内存 / 总内存，
-与 MEM 百分比同色、同列对齐；右侧整列向左微调，改善布局与容量文本显示。
-详见 [1.6.0 发行说明](docs/releases/1.6.0.md)。
+当前版本 **1.7.0**：历史页新增「当日应用排行」，按天列出各应用的上传、下载流量
+（默认关闭，需启用随包提供的特权 helper）；历史库自动升级，原有总量数据不受影响。
+详见 [1.7.0 发行说明](docs/releases/1.7.0.md)。
 
 ## 当前能力
 
@@ -17,7 +17,8 @@ Linux 桌面实时流量与系统负载监控。核心是一个只读 `/proc`、
   打开设置界面或配置文件、退出。
 - **历史统计**：SQLite 按分钟、日、月聚合；设置界面「历史」页提供今日 / 本周 /
   本月汇总、流量月历（日期背景水印、逐日上下行）、按周与按网卡明细，
-  `trafficview history today|month` 仍可用。
+  `trafficview history today|month` 仍可用；可选的「按应用统计」按天记录各应用的
+  上传、下载流量（见[按应用统计](#按应用统计)）。
 - **告警**：阈值 + 持续时间 + 冷却时间 + 静默时段，触发后发送桌面通知。
 - **多前端输出**：`text`、`json`、`waybar`、`polybar`、`tmux`。
 - **设置界面**：GTK4 + libadwaita 独立程序，覆盖通用、网络、显示、告警、历史、
@@ -82,15 +83,18 @@ t64 命名的 `libglib2.0-0t64`。其它发行版的实际状态：
 
 ```bash
 ./packaging/build-deb.sh
-sudo dpkg -i dist/trafficview_1.6.0-1_amd64.deb
+sudo dpkg -i dist/trafficview_1.7.0-1_amd64.deb
 ```
 
 `build-deb.sh` 依次执行 fmt、clippy、测试（含独立的设置界面 workspace）与 release 构建，
-再组装单个主包并写出 `dist/SHA256SUMS`。包内包含三个程序、systemd user 单元、会话
-自启动条目、桌面入口、图标与文档，不含 eBPF/AF_PACKET 特权 helper。安装后 daemon、
+再组装单个主包并写出 `dist/SHA256SUMS`。包内包含 `trafficview` / `trafficviewd` /
+`trafficview-settings` 三个程序、systemd user 单元、会话自启动条目、桌面入口、图标与
+文档，以及 AF_PACKET 特权 helper `trafficviewd-ebpf`、它的 system 单元
+`trafficviewd-afpacket.service` 与 D-Bus 策略。**helper 安装后不会自动启用**，只在
+需要「按应用统计」时由用户手动开启（见[按应用统计](#按应用统计)）。安装后 daemon、
 托盘与悬浮窗由 `/usr/libexec/trafficview-session` 在登录时启动（X11 与 Wayland 会话均会
 拉起悬浮窗）；也可以 `systemctl --user enable --now trafficviewd` 把 daemon 交给 systemd 托管。
-发行说明见 [docs/releases/1.6.0.md](docs/releases/1.6.0.md)。
+发行说明见 [docs/releases/1.7.0.md](docs/releases/1.7.0.md)。
 
 ### 卸载
 
@@ -141,7 +145,7 @@ cargo build --manifest-path frontends/settings/Cargo.toml
 ### 在 arm64 上构建
 
 `build-deb.sh` 用 `dpkg --print-architecture` 决定包架构，在 arm64 机器上直接构建即可，
-产物为 `dist/trafficview_1.6.0-1_arm64.deb`：
+产物为 `dist/trafficview_1.7.0-1_arm64.deb`：
 
 ```bash
 sudo apt install build-essential pkg-config dpkg-dev libgtk-4-dev libadwaita-1-dev
@@ -213,6 +217,7 @@ Pause ok
 | `status [--format text\|json\|waybar\|polybar\|tmux]` | 查询当前快照 |
 | `interfaces` | 列出网卡、稳定键、状态与是否被选中 |
 | `history today\|month [--iface <stable>]` | 查询今日/本月流量 |
+| `history apps [YYYY-MM-DD]` | 查询某天各应用的上传/下载排行（需开启按应用统计） |
 | `pause` / `resume` | 暂停/恢复采样；暂停时 `status` 退出码为 2 |
 | `config path\|get\|set\|edit` | 配置文件路径、读取、修改、编辑 |
 | `skin validate\|preview` | 校验皮肤，或用快照 JSON 离屏渲染 PNG |
@@ -243,6 +248,8 @@ $ trafficview config path
 | `theme` | `auto` / `light` / `dark`，默认 `dark` |
 | `language` | 界面语言：`auto`（默认，跟随系统）/ `zh` / `en`；覆盖设置界面、托盘与通知。设置界面切换语言后需重新打开窗口，托盘与通知立即生效 |
 | `[history] retention_days` / `timezone` | 历史保留天数与时区 |
+| `[history] app_usage` | 按应用统计每日流量，默认 `false`；需启用 `trafficviewd-afpacket.service` |
+| `[app_names]` | 应用显示名的手动别名，如 `wechat = "微信"`；键为可执行文件名 |
 | `[alerts] rules` | 告警规则：指标、比较符、阈值、持续时间、冷却、静默时段、级别 |
 | `overlay.cpu_temp_sensor` | CPU 温度传感器 label；留空自动识别，例如 `k10temp/Tdie` |
 | `[overlay]` | `visible`、`position`、`opacity`、`click_through`、`always_on_top`、`skin`、`units`、`items` |
@@ -285,6 +292,33 @@ enabled /home/shang/.config/autostart/trafficview.desktop
 安装 deb 时还会写入系统级条目 `/etc/xdg/autostart/trafficview-session.desktop`，登录后由
 `/usr/libexec/trafficview-session` 拉起 daemon、托盘与悬浮窗（X11 与 Wayland）。托盘和悬浮窗使用固定
 总线名做单实例保护，与用户级条目重复启动时不会出现第二份。
+
+## 按应用统计
+
+默认关闭。开启后守护进程按采样周期读取特权 helper 的累计计数器，按天记录各应用的
+上传、下载流量，设置界面「历史」页选中某一天时显示排行。数据只保存在本机
+`history.db`（`app_day` 表），项目没有任何上传逻辑。
+
+```bash
+sudo systemctl enable --now trafficviewd-afpacket.service   # 启用随包提供的 helper
+trafficview history apps                                    # 今天的应用排行
+trafficview history apps 2026-12-12 --json                  # 指定日期
+```
+
+也可以在设置界面「历史 → 存储设置」打开「按应用统计」，或在排行分组里点「立即开启」。
+helper 以 root 运行、只保留 `CAP_NET_RAW`，用来抓包并把数据包归属到进程；不开启时
+它不会运行。卸载包前可执行 `sudo systemctl disable --now trafficviewd-afpacket.service`。
+
+**数字是下限，不是精确值。** 以下流量不会算到对应的应用上，界面与命令行把它们单列为
+「未能归属」：
+
+- 经本机代理或 VPN 的流量，全部记到代理 / VPN 进程名下；
+- 在两次采样之间退出的进程的最后一段流量；
+- 找不到对应 socket 的数据包（ICMP、非 TCP/UDP 协议等）；
+- 其他用户和 root 系统服务的流量（helper 按用户过滤）。
+
+同一可执行文件的多个进程（浏览器、Electron 应用的子进程）合并为一条。显示名依次取
+`[app_names]` 里的手动别名、桌面快捷方式的本地化名称，最后退回进程名。
 
 ## D-Bus 接口
 

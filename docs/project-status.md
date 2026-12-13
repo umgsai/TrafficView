@@ -1,14 +1,15 @@
 # TrafficView 项目状态
 
-> 最后更新：2026-12-08
+> 最后更新：2026-12-13
 > 当前里程碑：M0–M4 已完成（M2/M3 有少量真机项未覆盖），M5 进行中（Task 2 完成但性能预算未达标；Task 3 的 deb 部分完成，rpm/AppImage 未做）
-> 当前版本：1.6.0（悬浮窗内存容量与右列布局优化）
+> 当前版本：1.7.0（历史页当日应用排行）
 
 ## 一句话
 
 采集、D-Bus 守护进程、X11/Wayland 悬浮窗、托盘、GTK4 设置界面与历史/告警均已实现，
 并在 Cinnamon/X11、Ubuntu 26.04 LTS（GNOME 50.1 / Wayland）实机跑通；版本已统一到
-1.6.0，设置界面「历史」页提供流量月历与今日/本周/本月汇总，月历使用日期背景水印、
+1.7.0，历史页可按天展示各应用的上传/下载排行（默认关闭，需启用随包提供的 AF_PACKET
+helper；数字为下限并单列未归属部分），设置界面「历史」页提供流量月历与今日/本周/本月汇总，月历使用日期背景水印、
 浅色格背景与上下行分色条形，星期标题恢复默认正文字号并提高对比度；「关于」页可检查 GitHub Releases 是否有新版本（只检查
 与跳转），GUI 支持中英文，Debian 主包脚本与发行说明已就绪。剩余发布工程是 daemon
 稳态 CPU 0.400% 未达 0.3% 预算、rpm/AppImage，以及完整文档与提交。
@@ -24,10 +25,10 @@
 | M4 高级指标 | 完成 | GPU/eBPF 无硬件实测；`process-ebpf` 为空占位 feature，`backend=ebpf` 恒降级 |
 | M5 发布工程 | 进行中 | Task 2 完成（Step 4 未达标）；Task 3 完成 deb（rpm/AppImage 未做）；Task 4 完成 README/发行说明，专页文档未写；Task 1 未开始 |
 
-## 1.6.0 发布物
+## 1.7.0 发布物
 
-- 版本：根 workspace 与 `frontends/settings` 均为 `1.6.0`
-- 产物（执行 `./packaging/build-deb.sh` 后生成）：`dist/trafficview_1.6.0-1_amd64.deb`
+- 版本：根 workspace 与 `frontends/settings` 均为 `1.7.0`
+- 产物（执行 `./packaging/build-deb.sh` 后生成）：`dist/trafficview_1.7.0-1_amd64.deb`
   与 `dist/SHA256SUMS`
 - 构建结果：release 构建、deb 打包与校验通过；包版本为 `1.6.0-1`，架构为
   `amd64`。最终包大小、依赖以 `dpkg-deb -I` 为准，SHA256 见 `dist/SHA256SUMS`。
@@ -35,9 +36,15 @@
   依赖由 `dpkg-shlibdeps` 从暂存区二进制推导
 - 包内容：`trafficview` / `trafficviewd` / `trafficview-settings` 三个程序、systemd
   user 单元、`/usr/libexec/trafficview-session` 会话入口、系统级自启动条目、两个桌面
-  入口、hicolor 图标、README/dbus-v1/copyright/changelog
-- 不包含：eBPF/AF_PACKET 特权 helper、对应 system 单元与 `com.trafficview.Ebpf1.conf`；
-  选到这些后端时由 daemon 按不可用降级
+  入口、hicolor 图标、README/dbus-v1/copyright/changelog；1.7.0 起另含 AF_PACKET
+  特权 helper `trafficviewd-ebpf`、system 单元 `trafficviewd-afpacket.service` 与
+  `com.trafficview.Ebpf1.conf`，安装后不自动启用
+- 不包含：eBPF 后端的内核侧实现与 `trafficviewd-ebpf.service`；`backend=ebpf` 由
+  daemon 按不可用降级
+- 1.7.0 相对 1.6.0：历史页新增「当日应用排行」与「按应用统计」开关（默认关闭）；
+  新增 D-Bus 方法 `GetAppUsage` 与命令 `trafficview history apps`；历史库 schema
+  1 → 2（新增 `app_day` 表，老库自动升级）；deb 收录 AF_PACKET helper 但不自动启用。
+  准确性边界与未实测项见 `docs/releases/1.7.0.md`
 - 1.6.0 相对 1.5.2：第三行右侧新增已用/总内存（统一二进制单位），与 MEM
   同色对齐；右列累计左移约 12px（96 DPI）。已有 GPU 配置自动补充
   `mem_capacity` 项，显式关闭该项的配置保持关闭。
