@@ -270,6 +270,9 @@ impl AppUsageReport {
 }
 
 /// 应用统计的可用性；供 D-Bus 与设置界面区分「未开启」「helper 不可用」「正常」。
+///
+/// `AppUsage::status` 只区分前两种以外的开关状态，helper 是否可用由轮询器的
+/// 最新查询结果决定（见 `dbus::app_usage_status`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UsageStatus {
     Disabled,
@@ -279,7 +282,6 @@ pub enum UsageStatus {
 
 struct Inner {
     enabled: bool,
-    helper_error: Option<String>,
     table: Option<DayTable>,
     last_flush: Instant,
 }
@@ -296,7 +298,6 @@ impl AppUsage {
             accumulator: Mutex::new(Accumulator::default()),
             inner: Mutex::new(Inner {
                 enabled,
-                helper_error: None,
                 table: None,
                 last_flush: now,
             }),
@@ -309,21 +310,11 @@ impl AppUsage {
         }
     }
 
-    /// 记录最近一次 helper 查询的结果；`None` 表示查询成功。
-    pub fn note_helper(&self, error: Option<String>) {
-        if let Ok(mut inner) = self.inner.lock() {
-            inner.helper_error = error;
-        }
-    }
-
     pub fn status(&self) -> UsageStatus {
         match self.inner.lock() {
-            Ok(inner) => match (inner.enabled, &inner.helper_error) {
-                (false, _) => UsageStatus::Disabled,
-                (true, Some(reason)) => UsageStatus::Unavailable(reason.clone()),
-                (true, None) => UsageStatus::Ready,
-            },
-            Err(_) => UsageStatus::Unavailable("app usage state is unavailable".into()),
+            Ok(inner) if inner.enabled => UsageStatus::Ready,
+            Ok(_) => UsageStatus::Disabled,
+            Err(_) => UsageStatus::Disabled,
         }
     }
 
@@ -567,14 +558,10 @@ mod tests {
     }
 
     #[test]
-    fn helper_failure_is_reported_until_the_next_successful_query() {
+    fn status_follows_the_enabled_switch() {
         let usage = AppUsage::new(true, Instant::now());
-        usage.note_helper(Some("helper is not running".into()));
-        assert_eq!(
-            usage.status(),
-            UsageStatus::Unavailable("helper is not running".into())
-        );
-        usage.note_helper(None);
         assert_eq!(usage.status(), UsageStatus::Ready);
+        usage.set_enabled(false);
+        assert_eq!(usage.status(), UsageStatus::Disabled);
     }
 }

@@ -1947,6 +1947,7 @@ version = "1.6.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
+ "chrono",
  "clap",
  "predicates",
  "serde",

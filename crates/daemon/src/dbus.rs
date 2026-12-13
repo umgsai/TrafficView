@@ -26,7 +26,11 @@ use zbus::{
     zvariant::{OwnedValue, Value},
 };
 
-use crate::{app_usage::AppUsageReport, app_usage::UsageStatus, service::SharedState};
+use crate::{
+    app_usage::{AppUsage, AppUsageReport, UsageStatus},
+    process_traffic::ProcessTrafficHandle,
+    service::SharedState,
+};
 
 pub const BUS_NAME: &str = "com.trafficview.Daemon1";
 pub const PATH: &str = "/com/trafficview/Daemon1";
@@ -184,7 +188,6 @@ impl Daemon1 {
             .ok_or_else(|| zbus::fdo::Error::Failed("no sample available yet".into()))?;
         Ok(snapshot_to_dbus(snapshot))
     }
-
     /// M3 新增：按日/月查询历史。`iface_stable` 为空表示所有网卡求和。
     async fn get_traffic_summary(
         &self,
@@ -238,15 +241,16 @@ impl Daemon1 {
         if let Err(error) = crate::history::parse_day(ymd) {
             return Err(zbus::fdo::Error::InvalidArgs(error.to_string()));
         }
-        let (app_usage, history, resolver) = {
+        let (app_usage, monitor, history, resolver) = {
             let state = self.state.read().await;
             (
                 state.app_usage.clone(),
+                state.process_traffic.clone(),
                 state.history.clone(),
                 state.app_names.clone(),
             )
         };
-        let report = match app_usage.status() {
+        let report = match app_usage_status(&app_usage, monitor.as_deref()) {
             UsageStatus::Disabled => AppUsageReport::status_only(ymd, "disabled"),
             UsageStatus::Unavailable(reason) => {
                 AppUsageReport::status_only(ymd, "unavailable").with_reason(reason)
@@ -1043,6 +1047,23 @@ pub fn config_to_dbus(config: &Config) -> HashMap<String, OwnedValue> {
         owned(process_traffic_value(&config.process_traffic)),
     );
     top
+}
+
+/// 应用统计是否可用：开关关闭为 `Disabled`；否则取决于轮询器最近一次查询的结果。
+pub fn app_usage_status(usage: &AppUsage, monitor: Option<&ProcessTrafficHandle>) -> UsageStatus {
+    if usage.status() == UsageStatus::Disabled {
+        return UsageStatus::Disabled;
+    }
+    let Some(monitor) = monitor else {
+        return UsageStatus::Unavailable("process traffic monitor is not running".into());
+    };
+    if let Some(reason) = monitor.counters_error() {
+        return UsageStatus::Unavailable(reason);
+    }
+    if monitor.counters().is_none() {
+        return UsageStatus::Unavailable("waiting for the process traffic helper".into());
+    }
+    UsageStatus::Ready
 }
 
 fn history_value(config: &HistoryConfig) -> Value<'static> {

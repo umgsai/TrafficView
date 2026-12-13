@@ -780,7 +780,6 @@ async fn record_app_usage(
         return;
     };
     let app_usage = state.read().await.app_usage.clone();
-    app_usage.note_helper(monitor.counters_error());
     let Some(rows) = monitor.counters() else {
         return;
     };
