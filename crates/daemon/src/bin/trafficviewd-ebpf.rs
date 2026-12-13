@@ -118,7 +118,7 @@ impl Helper {
         if stats.fd_scan_denied > 0 && !self.denied_warned.swap(true, Ordering::Relaxed) {
             tracing::warn!(
                 denied = stats.fd_scan_denied,
-                "cannot read /proc/<pid>/fd for some processes; CAP_SYS_PTRACE is required"
+                "cannot read /proc/<pid>/fd for some processes; CAP_SYS_PTRACE and CAP_DAC_READ_SEARCH are required"
             );
         }
         let mut reply = counters_reply(&rows, caller);

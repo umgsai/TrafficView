@@ -123,9 +123,10 @@ helper 需要 root 的 `CAP_NET_RAW` 权限，目前完全不在 deb 里。建�
 - **安装后不自动启用**，由用户在设置界面里按提示执行一次：
   `sudo systemctl enable --now trafficviewd-afpacket.service`。
 - 这样做的代价是：deb 里多了一个以 root 运行的抓包服务，发布说明里必须写明它做什么、默认不启动。
-- 实机验收时的修正：helper 还需要 `CAP_SYS_PTRACE`。读取其他用户进程的 `/proc/<pid>/fd`
-  时，内核要求调用者与进程同用户，或持有 `CAP_SYS_PTRACE`；以 root 运行但只保留
-  `CAP_NET_RAW` 时读取被拒绝，所有流量都无法归属，表现为「当天还没有可归属到应用的流量」。
+- 实机验收时的修正：helper 还需要 `CAP_SYS_PTRACE` 与 `CAP_DAC_READ_SEARCH`。读取其他
+  用户进程的 `/proc/<pid>/fd` 时，前者满足跨用户的 ptrace 检查，后者绕过 fd 目录的
+  `0700` 权限；只保留 `CAP_NET_RAW`（或再加上 `CAP_SYS_PTRACE`）都会被内核拒绝，
+  所有流量都无法归属，表现为「当天还没有可归属到应用的流量」。
 
 ## 5. 性能与隐私
 

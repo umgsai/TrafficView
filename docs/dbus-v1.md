@@ -203,7 +203,7 @@ helper 按调用者 UID 过滤，user daemon 只保留 Top 10。helper 缺失时
 按 2 秒周期刷新并只把能归属的帧计入对应 PID；无法归属的字节不分配给任何进程。
 `GetProcesses` 每次调用都会刷新聚合，并通过 `GetConnectionUnixUser` 获取调用者 UID：
 普通用户只能看到自己的进程，root 可取全部；身份无法确认时返回空数组。
-helper 需要 `CAP_NET_RAW`（抓包）与 `CAP_SYS_PTRACE`（读取其他用户进程的 `/proc/<pid>/fd`），
+helper 需要 `CAP_NET_RAW`（抓包）、`CAP_SYS_PTRACE` 与 `CAP_DAC_READ_SEARCH`（读取其他用户进程的 `/proc/<pid>/fd`），
 对应单元为 `trafficviewd-afpacket.service`，
 system bus 策略为 `packaging/dbus/com.trafficview.Ebpf1.conf`。
 `--backend ebpf` 在当前构建中固定返回 `available=false`；eBPF 内核程序、

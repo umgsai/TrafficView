@@ -6,7 +6,8 @@ trafficview (1.7.0-1) unstable; urgency=medium
     增加「按应用统计」开关。历史数据无法补记，开启后从下一次采样开始记录。
   * deb 新收录 AF_PACKET 特权 helper trafficviewd-ebpf、系统单元
     trafficviewd-afpacket.service 与 D-Bus 策略 com.trafficview.Ebpf1.conf。
-    helper 以 root 运行，保留 CAP_NET_RAW 与 CAP_SYS_PTRACE，安装后不自动启用，需执行
+    helper 以 root 运行，保留 CAP_NET_RAW、CAP_SYS_PTRACE 与 CAP_DAC_READ_SEARCH，
+    安装后不自动启用，需执行
     sudo systemctl enable --now trafficviewd-afpacket.service。
   * helper 新增 GetProcessCounters：按「进程 × 网卡」返回启动以来的累计流量，
     抓包跳过回环网卡。守护进程新增 D-Bus 方法 GetAppUsage，命令行新增
