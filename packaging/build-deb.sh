@@ -56,7 +56,7 @@ install -Dm755 packaging/libexec/trafficview-session \
     "$STAGE/usr/libexec/trafficview-session"
 install -Dm644 packaging/systemd/trafficviewd.service \
     "$STAGE/usr/lib/systemd/user/trafficviewd.service"
-# 特权 helper：以 root 运行、只保留 CAP_NET_RAW；安装后不自动启用。
+# 特权 helper：以 root 运行，保留 CAP_NET_RAW 与 CAP_SYS_PTRACE；安装后不自动启用。
 install -Dm755 target/release/trafficviewd-ebpf "$STAGE/usr/bin/trafficviewd-ebpf"
 install -Dm644 packaging/systemd/trafficviewd-afpacket.service \
     "$STAGE/usr/lib/systemd/system/trafficviewd-afpacket.service"
@@ -126,7 +126,8 @@ Description: real-time network traffic and system load monitor
  TrafficView samples /proc, sysfs and netlink in a small D-Bus daemon and
  renders an X11 floating overlay, a StatusNotifierItem tray icon and a
  GTK4 settings window. The optional per-app usage ranking is provided by
- an AF_PACKET helper that runs as root with CAP_NET_RAW only; it is
+ an AF_PACKET helper that runs as root with CAP_NET_RAW (capture) and
+ CAP_SYS_PTRACE (attribute sockets to processes); it is
  installed but not enabled until you run
  "systemctl enable --now trafficviewd-afpacket.service". The eBPF backend
  is not built and degrades to unavailable.

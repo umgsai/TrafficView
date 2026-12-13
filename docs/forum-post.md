@@ -55,7 +55,7 @@ trafficview history month --iface enp0s3
 sudo systemctl enable --now trafficviewd-afpacket.service   # 启用随包提供的 helper
 ```
 
-它依靠一个以 root 运行、只保留抓包权限的小程序把数据包归属到进程，不开启就不会运行；
+它依靠一个以 root 运行的小程序把数据包归属到进程（需要抓包权限和读取其他进程信息的权限），不开启就不会运行；
 数据只存本机。要说明的是，**各应用的数字是下限**：走代理或 VPN 的流量会记到代理名下，
 短暂运行的进程、系统服务的流量无法归属，这些会单列为「未能归属」。
 

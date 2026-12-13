@@ -306,7 +306,8 @@ trafficview history apps 2026-12-12 --json                  # 指定日期
 ```
 
 也可以在设置界面「历史 → 存储设置」打开「按应用统计」，或在排行分组里点「立即开启」。
-helper 以 root 运行、只保留 `CAP_NET_RAW`，用来抓包并把数据包归属到进程；不开启时
+helper 以 root 运行，保留 `CAP_NET_RAW`（抓包）与 `CAP_SYS_PTRACE`（读取各进程的套接字
+归属），用来抓包并把数据包归属到进程；不开启时
 它不会运行。卸载包前可执行 `sudo systemctl disable --now trafficviewd-afpacket.service`。
 
 **数字是下限，不是精确值。** 以下流量不会算到对应的应用上，界面与命令行把它们单列为

@@ -9,10 +9,12 @@ Type=simple
 ExecStart=/usr/bin/trafficviewd-ebpf --backend af-packet
 Restart=on-failure
 RestartSec=3
-# AF_PACKET 需要 CAP_NET_RAW；读取所有用户的 /proc/<pid>/fd 需要以 root 运行，
-# 但权限只保留 CAP_NET_RAW。安装后不自动启用，由用户在设置界面按提示开启。
-CapabilityBoundingSet=CAP_NET_RAW
-AmbientCapabilities=CAP_NET_RAW
+# AF_PACKET 需要 CAP_NET_RAW；把数据包归属到应用要读取其他用户进程的
+# /proc/<pid>/fd，这还需要 CAP_SYS_PTRACE——仅以 root 运行、能力被裁剪时内核
+# 会拒绝读取，结果是所有流量都无法归属。安装后不自动启用，由用户在设置界面
+# 按提示开启。
+CapabilityBoundingSet=CAP_NET_RAW CAP_SYS_PTRACE
+AmbientCapabilities=CAP_NET_RAW CAP_SYS_PTRACE
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
