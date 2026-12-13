@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     env, fmt, fs, io,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -37,6 +37,8 @@ pub struct Config {
     #[serde(default = "default_language")]
     pub language: String,
     pub history: HistoryConfig,
+    /// 应用流量排行的手动显示名：应用标识（通常是可执行文件名）→ 名称。
+    pub app_names: BTreeMap<String, String>,
     pub alerts: AlertsConfig,
     pub overlay: OverlayConfig,
     pub plugins: PluginsConfig,
@@ -70,6 +72,8 @@ pub struct HistoryConfig {
     pub retention_days: u32,
     /// 空字符串表示系统本地时区；也接受 `UTC` 或 `+08:00`。
     pub timezone: String,
+    /// 是否按应用累计每日流量；需要特权 helper，默认关闭。
+    pub app_usage: bool,
 }
 
 impl Default for HistoryConfig {
@@ -77,6 +81,7 @@ impl Default for HistoryConfig {
         Self {
             retention_days: 90,
             timezone: String::new(),
+            app_usage: false,
         }
     }
 }
@@ -224,6 +229,7 @@ impl Default for Config {
             theme: ThemeMode::Dark,
             language: default_language(),
             history: HistoryConfig::default(),
+            app_names: BTreeMap::new(),
             alerts: AlertsConfig::default(),
             overlay: OverlayConfig::default(),
             plugins: PluginsConfig::default(),
@@ -367,6 +373,11 @@ impl Config {
                 "history.timezone '{}' must be empty, UTC or +HH:MM/-HH:MM",
                 self.history.timezone
             ));
+        }
+        for (app, name) in &self.app_names {
+            if app.trim().is_empty() || name.trim().is_empty() {
+                return Err("app_names keys and values must not be empty".into());
+            }
         }
         for rule in &self.alerts.rules {
             if !matches!(
@@ -698,6 +709,36 @@ mod tests {
                 "mem_capacity"
             ]
         );
+    }
+
+    #[test]
+    fn app_usage_is_off_by_default_and_aliases_round_trip() {
+        let mut config = Config::default();
+        assert!(!config.history.app_usage);
+        assert!(config.app_names.is_empty());
+        config.history.app_usage = true;
+        config.app_names.insert("wechat".into(), "微信".into());
+        let text = toml::to_string(&config).unwrap();
+        let loaded: Config = toml::from_str(&text).unwrap();
+        assert!(loaded.history.app_usage);
+        assert_eq!(
+            loaded.app_names.get("wechat").map(String::as_str),
+            Some("微信")
+        );
+
+        // 旧版本写出的配置没有这两个字段，仍然可以读取。
+        let legacy = text
+            .lines()
+            .filter(|line| !line.contains("app_usage") && !line.starts_with("wechat"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let loaded: Config = toml::from_str(&legacy).unwrap();
+        assert!(!loaded.history.app_usage);
+        assert!(loaded.app_names.is_empty());
+
+        let mut invalid = Config::default();
+        invalid.app_names.insert(" ".into(), "x".into());
+        assert!(invalid.validate().unwrap_err().contains("app_names"));
     }
 
     #[test]

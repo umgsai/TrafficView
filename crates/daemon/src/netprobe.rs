@@ -845,11 +845,7 @@ mod tests {
         );
 
         // 同一 PID 换了启动时间：视为新进程，从 0 重新累计。
-        let stat = format!(
-            "123 (demo) S{} 777777 22 1{}",
-            " 1".repeat(18),
-            ""
-        );
+        let stat = format!("123 (demo) S{} 777777 22 1{}", " 1".repeat(18), "");
         fs::write(dir.path().join("123/stat"), stat).unwrap();
         aggregator.ingest_on(&frame, 2, base + Duration::from_secs(2));
         aggregator.settle_counters(base + Duration::from_secs(3));

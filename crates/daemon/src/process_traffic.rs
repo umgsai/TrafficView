@@ -6,13 +6,18 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
     time::Duration,
 };
 
 use tokio::{sync::watch, task::JoinHandle, time::sleep};
 use tracing::{debug, warn};
 use trafficview_core::{config::ProcessTrafficBackend, ProcessTrafficSample};
+
+use crate::app_usage::{parse_counters, ProcessCounter};
 use zbus::zvariant::OwnedValue;
 
 pub const HELPER_BUS_NAME: &str = "com.trafficview.Ebpf1";
@@ -47,6 +52,10 @@ pub struct ProcessTrafficStatus {
 struct Cache {
     processes: Option<Vec<ProcessTrafficSample>>,
     status: ProcessTrafficStatus,
+    /// 最近一次成功取得的累计计数器；从未成功时为 `None`。
+    counters: Option<Vec<ProcessCounter>>,
+    /// 最近一次累计计数器查询失败的原因；成功后清空。
+    counters_error: Option<String>,
 }
 
 /// 后台消费者句柄；查询在独立 tokio 任务中进行，不阻塞内置采集。
@@ -54,6 +63,15 @@ pub struct ProcessTrafficHandle {
     cache: Arc<Mutex<Cache>>,
     task: Mutex<Option<JoinHandle<()>>>,
     shutdown: watch::Receiver<bool>,
+    /// 是否向 helper 索取累计计数器（按应用统计开启时）。
+    app_usage: Arc<AtomicBool>,
+}
+
+/// 一次 helper 查询的结果；未请求的部分为 `None`。
+#[derive(Debug, Default)]
+struct HelperReply {
+    processes: Option<Vec<ProcessTrafficSample>>,
+    counters: Option<Vec<ProcessCounter>>,
 }
 
 impl ProcessTrafficHandle {
@@ -65,7 +83,24 @@ impl ProcessTrafficHandle {
         lock(&self.cache).status.clone()
     }
 
+    /// 最近一次的累计计数器；helper 从未成功应答时为 `None`。
+    pub fn counters(&self) -> Option<Vec<ProcessCounter>> {
+        lock(&self.cache).counters.clone()
+    }
+
+    /// 最近一次累计计数器查询失败的原因；正常时为 `None`。
+    pub fn counters_error(&self) -> Option<String> {
+        lock(&self.cache).counters_error.clone()
+    }
+
+    /// 按应用统计开关；下一次轮询起生效。
+    pub fn set_app_usage(&self, enabled: bool) {
+        self.app_usage.store(enabled, Ordering::Relaxed);
+    }
+
     /// `UpdateConfig` 修改 backend 或采样周期后重启查询任务。
+    ///
+    /// 轮询任务每轮都会读取按应用统计开关，开关变化不需要重启。
     pub fn restart(&self, backend: ProcessTrafficBackend, interval: Duration) {
         let mut slot = lock(&self.task);
         if let Some(task) = slot.take() {
@@ -78,12 +113,22 @@ impl ProcessTrafficHandle {
                 available: false,
                 reason: initial_reason(backend).into(),
             };
+            // 重启后旧的计数器不再可信，等待新一轮查询。
+            cache.counters = None;
+            cache.counters_error = None;
+        }
+        let task_cache = self.cache.clone();
+        let task_shutdown = self.shutdown.clone();
+        let task_app_usage = self.app_usage.clone();
+        if backend == ProcessTrafficBackend::Off && !task_app_usage.load(Ordering::Relaxed) {
+            return;
         }
         *slot = Some(tokio::spawn(run(
-            self.cache.clone(),
+            task_cache,
             backend,
             interval,
-            self.shutdown.clone(),
+            task_shutdown,
+            task_app_usage,
         )));
     }
 
@@ -111,11 +156,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// 启动消费者；`Off` 只发布原因，不连接 system bus。
+/// 启动消费者；`Off` 且未开启按应用统计时只发布原因，不连接 system bus。
 pub fn spawn(
     backend: ProcessTrafficBackend,
     interval: Duration,
     shutdown: watch::Receiver<bool>,
+    app_usage: bool,
 ) -> ProcessTrafficHandle {
     let cache = Arc::new(Mutex::new(Cache {
         processes: None,
@@ -123,14 +169,21 @@ pub fn spawn(
             available: false,
             reason: initial_reason(backend).into(),
         },
+        ..Cache::default()
     }));
-    let task_cache = cache.clone();
-    let task_shutdown = shutdown.clone();
-    let task = tokio::spawn(run(task_cache, backend, interval, task_shutdown));
+    let app_usage = Arc::new(AtomicBool::new(app_usage));
+    let task = tokio::spawn(run(
+        cache.clone(),
+        backend,
+        interval,
+        shutdown.clone(),
+        app_usage.clone(),
+    ));
     ProcessTrafficHandle {
         cache,
         task: Mutex::new(Some(task)),
         shutdown,
+        app_usage,
     }
 }
 
@@ -147,8 +200,9 @@ async fn run(
     backend: ProcessTrafficBackend,
     interval: Duration,
     mut shutdown: watch::Receiver<bool>,
+    app_usage: Arc<AtomicBool>,
 ) {
-    if backend == ProcessTrafficBackend::Off {
+    if backend == ProcessTrafficBackend::Off && !app_usage.load(Ordering::Relaxed) {
         return;
     }
     loop {
@@ -160,30 +214,55 @@ async fn run(
             }
             _ = sleep(interval) => {}
         }
-        match tokio::time::timeout(HELPER_QUERY_TIMEOUT, query(backend)).await {
-            Ok(Ok(processes)) => {
-                debug!(count = processes.len(), "process traffic updated");
-                let mut cache = lock(&cache);
-                cache.processes = Some(processes);
-                cache.status = ProcessTrafficStatus {
-                    available: true,
-                    reason: String::new(),
-                };
+        let want_counters = app_usage.load(Ordering::Relaxed);
+        let want_processes = backend != ProcessTrafficBackend::Off;
+        match tokio::time::timeout(HELPER_QUERY_TIMEOUT, query(backend, want_counters)).await {
+            Ok(Ok(reply)) => {
+                if want_processes {
+                    let processes = reply.processes.unwrap_or_default();
+                    debug!(count = processes.len(), "process traffic updated");
+                    let mut cache = lock(&cache);
+                    cache.processes = Some(processes);
+                    cache.status = ProcessTrafficStatus {
+                        available: true,
+                        reason: String::new(),
+                    };
+                }
+                if want_counters {
+                    let mut cache = lock(&cache);
+                    cache.counters = reply.counters;
+                    cache.counters_error = None;
+                }
             }
             Ok(Err(reason)) => {
-                warn!(%reason, "process traffic helper unavailable");
-                publish_error(&cache, reason);
+                if want_processes {
+                    warn!(%reason, "process traffic helper unavailable");
+                    publish_error(&cache, reason.clone());
+                }
+                if want_counters {
+                    debug!(%reason, "process counters unavailable");
+                    publish_counter_error(&cache, reason);
+                }
             }
             Err(_) => {
                 let reason = format!(
                     "process traffic helper did not answer within {}ms",
                     HELPER_QUERY_TIMEOUT.as_millis()
                 );
-                warn!(%reason, "process traffic helper timed out");
-                publish_error(&cache, reason);
+                if want_processes {
+                    warn!(%reason, "process traffic helper timed out");
+                    publish_error(&cache, reason.clone());
+                }
+                if want_counters {
+                    publish_counter_error(&cache, reason);
+                }
             }
         }
     }
+}
+
+fn publish_counter_error(cache: &Mutex<Cache>, reason: String) {
+    lock(cache).counters_error = Some(reason);
 }
 
 fn publish_error(cache: &Mutex<Cache>, reason: String) {
@@ -196,7 +275,11 @@ fn publish_error(cache: &Mutex<Cache>, reason: String) {
     };
 }
 
-async fn query(requested: ProcessTrafficBackend) -> Result<Vec<ProcessTrafficSample>, String> {
+/// 一次轮询：连接 system bus、确认 helper 在线并读取其后端状态，再按需读取两类数据。
+async fn query(
+    requested: ProcessTrafficBackend,
+    want_counters: bool,
+) -> Result<HelperReply, String> {
     let connection = zbus::Connection::system()
         .await
         .map_err(|error| format!("system D-Bus is unavailable: {error}"))?;
@@ -231,8 +314,24 @@ async fn query(requested: ProcessTrafficBackend) -> Result<Vec<ProcessTrafficSam
         .deserialize()
         .map_err(|error| format!("invalid GetBackendStatus reply: {error}"))?;
     let helper = parse_helper_status(&status)?;
+    if want_counters {
+        // 累计计数器由 AF_PACKET 后端提供；helper 不可用时按应用统计同样不可用。
+        resolve_backend(ProcessTrafficBackend::AfPacket, Some(&helper))?;
+    }
     resolve_backend(requested, Some(&helper))?;
+    let mut reply = HelperReply::default();
+    if requested != ProcessTrafficBackend::Off {
+        reply.processes = Some(call_processes(&connection).await?);
+    }
+    if want_counters {
+        reply.counters = Some(call_counters(&connection).await?);
+    }
+    Ok(reply)
+}
 
+async fn call_processes(
+    connection: &zbus::Connection,
+) -> Result<Vec<ProcessTrafficSample>, String> {
     let reply = connection
         .call_method(
             Some(HELPER_BUS_NAME),
@@ -248,6 +347,24 @@ async fn query(requested: ProcessTrafficBackend) -> Result<Vec<ProcessTrafficSam
         .deserialize()
         .map_err(|error| format!("invalid GetProcesses reply: {error}"))?;
     parse_processes(&processes)
+}
+
+async fn call_counters(connection: &zbus::Connection) -> Result<Vec<ProcessCounter>, String> {
+    let reply = connection
+        .call_method(
+            Some(HELPER_BUS_NAME),
+            HELPER_PATH,
+            Some(HELPER_INTERFACE),
+            "GetProcessCounters",
+            &(),
+        )
+        .await
+        .map_err(|error| format!("GetProcessCounters failed: {error}"))?;
+    let counters: HashMap<String, OwnedValue> = reply
+        .body()
+        .deserialize()
+        .map_err(|error| format!("invalid GetProcessCounters reply: {error}"))?;
+    parse_counters(&counters)
 }
 
 fn helper_missing_reason() -> String {
@@ -544,7 +661,12 @@ mod tests {
     #[tokio::test]
     async fn off_backend_publishes_reason_without_touching_the_bus() {
         let (_tx, rx) = watch::channel(false);
-        let handle = spawn(ProcessTrafficBackend::Off, Duration::from_secs(1), rx);
+        let handle = spawn(
+            ProcessTrafficBackend::Off,
+            Duration::from_secs(1),
+            rx,
+            false,
+        );
         assert!(handle.processes().is_none());
         let status = handle.status();
         assert!(!status.available);

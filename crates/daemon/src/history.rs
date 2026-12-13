@@ -17,7 +17,29 @@ use trafficview_core::{
 };
 
 /// 当前 schema 版本；遇到更高版本时拒绝启动而不尝试降级。
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
+
+/// schema 1 → 2：新增按应用统计的日表；总量数据保持不动。
+const SCHEMA_V2: &str = "
+CREATE TABLE IF NOT EXISTS app_day(
+  ymd  TEXT NOT NULL,   -- 本地日期，沿用 history.timezone
+  app  TEXT NOT NULL,   -- 应用标识，通常是可执行文件名
+  name TEXT NOT NULL,   -- 最近一次解析出的显示名
+  rx   INTEGER NOT NULL DEFAULT 0,
+  tx   INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(ymd, app)
+) WITHOUT ROWID;
+PRAGMA user_version=2;
+";
+
+/// `app_day` 的一行：某天某个应用的累计流量。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppDayRow {
+    pub app: String,
+    pub name: String,
+    pub rx: u64,
+    pub tx: u64,
+}
 
 const SCHEMA: &str = "
 CREATE TABLE iface(
@@ -478,6 +500,50 @@ impl HistoryStore {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// 把一段应用流量增量并入指定日期；同名应用累加，显示名取最新值。
+    pub fn add_app_usage(&mut self, ymd: &str, rows: &[AppDayRow]) -> Result<(), HistoryError> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        parse_day(ymd)?;
+        let transaction = self.conn.transaction()?;
+        for row in rows {
+            let rx = to_i64(row.rx, "app rx")?;
+            let tx = to_i64(row.tx, "app tx")?;
+            transaction.execute(
+                "INSERT INTO app_day(ymd, app, name, rx, tx) VALUES(?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(ymd, app) DO UPDATE SET
+                   rx=rx+excluded.rx, tx=tx+excluded.tx, name=excluded.name",
+                params![ymd, row.app, row.name, rx, tx],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// 某天各应用的累计流量，按上下行之和降序。
+    pub fn app_day(&self, ymd: &str) -> Result<Vec<AppDayRow>, HistoryError> {
+        parse_day(ymd)?;
+        let mut statement = self.conn.prepare(
+            "SELECT app, name, rx, tx FROM app_day WHERE ymd=?1 ORDER BY rx+tx DESC, app",
+        )?;
+        let rows = statement.query_map(params![ymd], |row| {
+            Ok(AppDayRow {
+                app: row.get(0)?,
+                name: row.get(1)?,
+                rx: row.get::<_, i64>(2)? as u64,
+                tx: row.get::<_, i64>(3)? as u64,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// 某天全部网卡的上下行总量（与历史页显示的口径一致）。
+    pub fn day_total(&self, ymd: &str) -> Result<(u64, u64), HistoryError> {
+        parse_day(ymd)?;
+        self.total_between(ymd, ymd)
+    }
+
     /// 已知网卡的 stable/name 列表，供 CLI 与 D-Bus 列举。
     pub fn interfaces(&self) -> Result<Vec<(String, String)>, HistoryError> {
         let mut statement = self
@@ -487,12 +553,19 @@ impl HistoryStore {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// 删除 `retention_days` 之前的分钟明细；日汇总保留。
+    /// 删除 `retention_days` 之前的分钟明细与应用明细；网卡日汇总保留。
     pub fn prune(&mut self, now: DateTime<Utc>) -> Result<usize, HistoryError> {
-        let cutoff = now.timestamp() - i64::from(self.retention_days) * 86_400;
+        let seconds = now.timestamp() - i64::from(self.retention_days) * 86_400;
         let removed = self
             .conn
-            .execute("DELETE FROM traffic_min WHERE ts < ?1", params![cutoff])?;
+            .execute("DELETE FROM traffic_min WHERE ts < ?1", params![seconds])?;
+        let cutoff = DateTime::<Utc>::from_timestamp(seconds, 0)
+            .ok_or_else(|| HistoryError::Schema("retention cutoff out of range".into()))?
+            .with_timezone(&self.tz)
+            .format("%Y-%m-%d")
+            .to_string();
+        self.conn
+            .execute("DELETE FROM app_day WHERE ymd < ?1", params![cutoff])?;
         Ok(removed)
     }
 
@@ -521,6 +594,11 @@ fn migrate(conn: &Connection) -> Result<(), HistoryError> {
     match version {
         0 => {
             conn.execute_batch(SCHEMA)?;
+            conn.execute_batch(SCHEMA_V2)?;
+            Ok(())
+        }
+        1 => {
+            conn.execute_batch(SCHEMA_V2)?;
             Ok(())
         }
         SCHEMA_VERSION => Ok(()),
@@ -554,7 +632,7 @@ fn add_rows(
 }
 
 /// chrono 接受非补零月份，这里额外要求固定 `YYYY-MM-DD` 形状。
-fn parse_day(value: &str) -> Result<NaiveDate, HistoryError> {
+pub fn parse_day(value: &str) -> Result<NaiveDate, HistoryError> {
     let bytes = value.as_bytes();
     let shaped = bytes.len() == 10
         && bytes[4] == b'-'
@@ -655,6 +733,87 @@ mod tests {
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap();
         assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn schema_one_upgrades_to_two_without_touching_totals() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO traffic_day(iface_id, ymd, rx, tx) VALUES(1, '2026-12-01', 10, 20)",
+            [],
+        )
+        .unwrap();
+        migrate(&conn).unwrap();
+        migrate(&conn).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 2);
+        let (rx, tx): (i64, i64) = conn
+            .query_row("SELECT rx, tx FROM traffic_day", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((rx, tx), (10, 20));
+        let apps: i64 = conn
+            .query_row("SELECT COUNT(*) FROM app_day", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(apps, 0);
+    }
+
+    #[test]
+    fn app_usage_accumulates_merges_and_reads_back() {
+        let mut store = HistoryStore::open_memory().unwrap();
+        let row = |app: &str, name: &str, rx, tx| AppDayRow {
+            app: app.into(),
+            name: name.into(),
+            rx,
+            tx,
+        };
+        store
+            .add_app_usage("2026-12-13", &[row("wechat", "wechat", 100, 10)])
+            .unwrap();
+        store
+            .add_app_usage(
+                "2026-12-13",
+                &[
+                    row("browser", "Browser", 500, 50),
+                    row("wechat", "微信", 7, 3),
+                ],
+            )
+            .unwrap();
+        let apps = store.app_day("2026-12-13").unwrap();
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0].app, "browser", "sorted by rx+tx descending");
+        assert_eq!(
+            apps[1],
+            AppDayRow {
+                app: "wechat".into(),
+                name: "微信".into(),
+                rx: 107,
+                tx: 13,
+            }
+        );
+        assert!(store.app_day("2026-12-12").unwrap().is_empty());
+        assert!(store.app_day("2026-13-01").is_err());
+        assert!(store.add_app_usage("bad", &[row("x", "x", 1, 1)]).is_err());
+    }
+
+    #[test]
+    fn app_rows_follow_the_retention_window() {
+        let mut store = HistoryStore::open_memory().unwrap();
+        let rows = [AppDayRow {
+            app: "old".into(),
+            name: "old".into(),
+            rx: 1,
+            tx: 1,
+        }];
+        store.add_app_usage("2020-01-01", &rows).unwrap();
+        store.add_app_usage("2999-01-01", &rows).unwrap();
+        store.prune(at("2026-12-13T00:00:00Z")).unwrap();
+        assert!(store.app_day("2020-01-01").unwrap().is_empty());
+        assert_eq!(store.app_day("2999-01-01").unwrap().len(), 1);
     }
 
     #[test]
