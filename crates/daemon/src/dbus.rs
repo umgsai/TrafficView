@@ -154,6 +154,7 @@ impl Daemon1 {
         let process_changed = process_backend != previous_backend
             || config.sample_interval_ms != previous_interval_ms
             || config.history.app_usage != previous_app_usage;
+        let app_usage = config.history.app_usage;
         state.app_usage.set_enabled(config.history.app_usage);
         state.app_names.set_aliases(config.app_names.clone());
         state.config = config;
@@ -170,7 +171,7 @@ impl Daemon1 {
         }
         if let Some(monitor) = process_traffic {
             if process_changed {
-                monitor.restart(process_backend, process_interval);
+                monitor.restart(process_backend, process_interval, app_usage);
             }
         }
         let _ = Daemon1::config_changed(&context).await;

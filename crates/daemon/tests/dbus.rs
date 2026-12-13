@@ -546,10 +546,12 @@ async fn app_usage_reports_disabled_unavailable_and_validates_dates() {
         config["history"].try_clone().unwrap().try_into().unwrap();
     assert!(bool::try_from(&history["app_usage"]).unwrap());
     // 测试机上恰好运行着 helper 时会进入 no_data/ok，此时不能报 unavailable。
-    let deadline = Instant::now() + Duration::from_secs(5);
+    // 无论 helper 是否存在，开启后都必须真的去查询一次，不能一直停在 waiting。
+    let waiting = "waiting for the process traffic helper";
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let (status, reason) = app_usage_status(&proxy, &today).await;
-        if status != "disabled" {
+        if status != "disabled" && reason != waiting {
             assert!(
                 matches!(status.as_str(), "unavailable" | "no_data" | "ok"),
                 "{status}"
@@ -561,7 +563,7 @@ async fn app_usage_reports_disabled_unavailable_and_validates_dates() {
         }
         assert!(
             Instant::now() < deadline,
-            "app usage stayed disabled after enabling"
+            "app usage never queried the helper after enabling: {status} / {reason}"
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

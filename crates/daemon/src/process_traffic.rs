@@ -93,19 +93,16 @@ impl ProcessTrafficHandle {
         lock(&self.cache).counters_error.clone()
     }
 
-    /// 按应用统计开关；下一次轮询起生效。
-    pub fn set_app_usage(&self, enabled: bool) {
-        self.app_usage.store(enabled, Ordering::Relaxed);
-    }
-
-    /// `UpdateConfig` 修改 backend 或采样周期后重启查询任务。
+    /// `UpdateConfig` 修改 backend、采样周期或按应用统计开关后重启查询任务。
     ///
-    /// 轮询任务每轮都会读取按应用统计开关，开关变化不需要重启。
-    pub fn restart(&self, backend: ProcessTrafficBackend, interval: Duration) {
+    /// 按应用统计开关随 `app_usage` 传入：后端为 `Off` 时任务是否运行完全取决于它，
+    /// 只更新原子变量而不重启会让开关打开后一直没有轮询。
+    pub fn restart(&self, backend: ProcessTrafficBackend, interval: Duration, app_usage: bool) {
         let mut slot = lock(&self.task);
         if let Some(task) = slot.take() {
             task.abort();
         }
+        self.app_usage.store(app_usage, Ordering::Relaxed);
         {
             let mut cache = lock(&self.cache);
             cache.processes = None;
@@ -674,6 +671,36 @@ mod tests {
         let status = handle.status();
         assert!(!status.available);
         assert!(status.reason.contains("off"), "{status:?}");
+        handle.stop();
+    }
+
+    #[tokio::test]
+    async fn restart_with_app_usage_starts_polling_on_off_backend() {
+        let (_tx, rx) = watch::channel(false);
+        let interval = Duration::from_millis(100);
+        let handle = spawn(ProcessTrafficBackend::Off, interval, rx, false);
+
+        // Off 且按应用统计关闭：不启动轮询，也不会留下查询结果。
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(handle.counters().is_none());
+        assert!(handle.counters_error().is_none());
+
+        // 打开开关后必须开始查询 helper；无论 helper 是否存在，都会留下结果或原因。
+        handle.restart(ProcessTrafficBackend::Off, interval, true);
+        let polled = async {
+            while handle.counters().is_none() && handle.counters_error().is_none() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), polled)
+            .await
+            .expect("poller did not start after enabling app usage");
+
+        // 再次关闭后停止轮询，并清掉上一轮的结果。
+        handle.restart(ProcessTrafficBackend::Off, interval, false);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(handle.counters().is_none());
+        assert!(handle.counters_error().is_none());
         handle.stop();
     }
 }
