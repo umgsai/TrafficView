@@ -368,7 +368,10 @@ async fn call_counters(connection: &zbus::Connection) -> Result<Vec<ProcessCount
 }
 
 fn helper_missing_reason() -> String {
-    format!("{HELPER_BUS_NAME} is not running; install and enable trafficviewd-ebpf.service")
+    format!(
+        "{HELPER_BUS_NAME} is not running; install and enable trafficviewd-afpacket.service \
+         (or trafficviewd-ebpf.service)"
+    )
 }
 
 /// 解析 helper 能力；缺少可选字段时按空处理。

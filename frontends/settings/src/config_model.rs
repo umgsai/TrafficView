@@ -45,6 +45,7 @@ pub struct UiConfig {
     pub theme: String,
     pub history_retention_days: u32,
     pub history_timezone: String,
+    pub history_app_usage: bool,
     pub overlay_visible: bool,
     pub overlay_position: [i32; 2],
     pub overlay_opacity: f64,
@@ -79,6 +80,7 @@ impl Default for UiConfig {
             theme: "dark".into(),
             history_retention_days: 90,
             history_timezone: String::new(),
+            history_app_usage: false,
             overlay_visible: true,
             overlay_position: [40, 40],
             overlay_opacity: 0.9,
@@ -218,6 +220,9 @@ pub fn from_dbus(dict: &HashMap<String, OwnedValue>) -> UiConfig {
     if let Some(history) = dict.get("history").and_then(as_map) {
         if let Some(v) = history.get("retention_days").and_then(as_u32) {
             cfg.history_retention_days = v;
+        }
+        if let Some(v) = history.get("app_usage").and_then(as_bool) {
+            cfg.history_app_usage = v;
         }
         if let Some(v) = history.get("timezone").and_then(as_string) {
             cfg.history_timezone = v;
@@ -413,6 +418,7 @@ pub fn to_update_dbus(cfg: &UiConfig) -> HashMap<String, OwnedValue> {
         Value::from(cfg.history_retention_days),
     );
     history.insert("timezone".into(), Value::from(cfg.history_timezone.clone()));
+    history.insert("app_usage".into(), Value::from(cfg.history_app_usage));
     top.insert("history".into(), owned(Value::from(history)));
 
     let rules: Vec<Value<'static>> = cfg.alerts_rules.iter().map(rule_to_value).collect();
@@ -482,6 +488,7 @@ mod tests {
             network_smoothing: "ema".into(),
             history_retention_days: 30,
             history_timezone: "+08:00".into(),
+            history_app_usage: true,
             overlay_opacity: 0.5,
             overlay_position: [100, 200],
             overlay_units: "bits".into(),
