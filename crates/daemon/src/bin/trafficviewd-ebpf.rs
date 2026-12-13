@@ -6,13 +6,18 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Instant,
 };
 
 use anyhow::Context;
 use trafficview_core::ProcessTrafficSample;
-use trafficview_daemon::netprobe::{filter_by_uid, loopback_indices, Aggregator, CounterRow};
+use trafficview_daemon::netprobe::{
+    filter_by_uid, loopback_indices, Aggregator, AttributionStats, CounterRow,
+};
 use zbus::zvariant::{OwnedValue, Value};
 
 const BUS_NAME: &str = "com.trafficview.Ebpf1";
@@ -31,6 +36,38 @@ struct Helper {
     reason: String,
     capabilities: Vec<String>,
     aggregator: Option<Arc<Mutex<Aggregator>>>,
+    /// 是否已因 fd 目录不可读输出过警告。
+    denied_warned: AtomicBool,
+}
+
+/// 归属链路的计数：抓包、socket 表与进程映射各环节是否正常。
+fn diagnostics_value(stats: AttributionStats) -> OwnedValue {
+    let mut map: HashMap<String, Value<'static>> = HashMap::new();
+    map.insert("frames".into(), Value::from(stats.frames));
+    map.insert(
+        "unattributed_bytes".into(),
+        Value::from(stats.unattributed_bytes),
+    );
+    map.insert("sockets".into(), Value::from(stats.sockets as u64));
+    map.insert("inode_pids".into(), Value::from(stats.inode_pids as u64));
+    map.insert(
+        "fd_scan_denied".into(),
+        Value::from(stats.fd_scan_denied as u64),
+    );
+    map.insert("parsed_frames".into(), Value::from(stats.parsed_frames));
+    map.insert(
+        "port_matched_frames".into(),
+        Value::from(stats.port_matched_frames),
+    );
+    map.insert(
+        "inode_matched_frames".into(),
+        Value::from(stats.inode_matched_frames),
+    );
+    map.insert(
+        "socket_inodes_mapped".into(),
+        Value::from(stats.socket_inodes_mapped as u64),
+    );
+    owned(Value::from(map))
 }
 
 #[zbus::interface(name = "com.trafficview.Ebpf1")]
@@ -70,14 +107,23 @@ impl Helper {
             // 无法确认调用者身份时拒绝返回任何进程名。
             return Ok(counters_reply(&[], u32::MAX));
         };
-        let rows = {
+        let (rows, stats) = {
             let mut aggregator = aggregator
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             aggregator.settle_counters(Instant::now());
-            aggregator.counter_rows()
+            (aggregator.counter_rows(), aggregator.stats())
         };
-        Ok(counters_reply(&rows, caller))
+        // 读不到其他用户进程的 fd 目录时所有流量都无法归属；只在首次出现时提示。
+        if stats.fd_scan_denied > 0 && !self.denied_warned.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                denied = stats.fd_scan_denied,
+                "cannot read /proc/<pid>/fd for some processes; CAP_SYS_PTRACE is required"
+            );
+        }
+        let mut reply = counters_reply(&rows, caller);
+        reply.insert("diagnostics".into(), diagnostics_value(stats));
+        Ok(reply)
     }
 
     async fn get_backend_status(&self) -> HashMap<String, OwnedValue> {
@@ -282,6 +328,7 @@ async fn main() -> anyhow::Result<()> {
         reason,
         capabilities,
         aggregator,
+        denied_warned: AtomicBool::new(false),
     };
     let _connection = zbus::connection::Builder::system()
         .context("cannot connect to the system bus")?

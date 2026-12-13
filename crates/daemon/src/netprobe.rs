@@ -173,6 +173,20 @@ impl PortIndex {
             .get(&(flow.protocol, flow.src_port))
             .map(|&inode| (Direction::Tx, inode))
     }
+
+    /// 索引中的「协议 × 本地端口」条目数。
+    pub fn len(&self) -> usize {
+        self.by_port.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_port.is_empty()
+    }
+
+    /// 索引中全部 socket inode，用于检查 inode→PID 映射的覆盖率。
+    pub fn inodes(&self) -> impl Iterator<Item = u64> + '_ {
+        self.by_port.values().copied()
+    }
 }
 
 pub fn parse_socket_link(link: &str) -> Option<u64> {
@@ -182,29 +196,49 @@ pub fn parse_socket_link(link: &str) -> Option<u64> {
         .ok()
 }
 
-/// 扫描 `/proc/<pid>/fd` 建立 inode→PID 映射（短周期刷新）。
-pub fn scan_inode_pids(proc_root: &Path) -> HashMap<u64, u32> {
+/// 一次 `/proc/<pid>/fd` 扫描的结果。
+#[derive(Debug, Default)]
+pub struct InodeScan {
+    pub inode_pid: HashMap<u64, u32>,
+    /// 因权限不足无法读取 fd 目录的进程数；这类进程的流量都无法归属。
+    pub denied: usize,
+}
+
+/// 扫描 `/proc/<pid>/fd` 建立 inode→PID 映射，并统计无权读取的进程。
+pub fn scan_inode_pids_detailed(proc_root: &Path) -> InodeScan {
+    let mut scan = InodeScan::default();
     let Ok(entries) = fs::read_dir(proc_root) else {
-        return HashMap::new();
+        return scan;
     };
-    let mut map = HashMap::new();
     for entry in entries.flatten() {
         let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
             continue;
         };
-        let Ok(fds) = fs::read_dir(entry.path().join("fd")) else {
-            continue;
+        let fds = match fs::read_dir(entry.path().join("fd")) {
+            Ok(fds) => fds,
+            // 进程刚退出时目录会消失，不算权限问题。
+            Err(error) => {
+                if error.kind() == std::io::ErrorKind::PermissionDenied {
+                    scan.denied += 1;
+                }
+                continue;
+            }
         };
         for fd in fds.flatten() {
             let Ok(link) = fs::read_link(fd.path()) else {
                 continue;
             };
             if let Some(inode) = parse_socket_link(&link.to_string_lossy()) {
-                map.insert(inode, pid);
+                scan.inode_pid.insert(inode, pid);
             }
         }
     }
-    map
+    scan
+}
+
+/// 扫描 `/proc/<pid>/fd` 建立 inode→PID 映射（短周期刷新）。
+pub fn scan_inode_pids(proc_root: &Path) -> HashMap<u64, u32> {
+    scan_inode_pids_detailed(proc_root).inode_pid
 }
 
 /// 读取进程 UID、comm 与 starttime；starttime 用于识别 PID 重用。
@@ -403,6 +437,39 @@ pub struct Aggregator {
     last_tables: Instant,
     refresh_interval: Duration,
     unattributed: u64,
+    /// 收到的帧数（含回环之外的全部帧），用于确认抓包在工作。
+    frames: u64,
+    /// 最近一次扫描中无权读取 fd 目录的进程数。
+    fd_scan_denied: usize,
+    /// 成功解析出 TCP/UDP 端口的帧数。
+    parsed_frames: u64,
+    /// 端口在本地 socket 表中命中的帧数。
+    port_matched_frames: u64,
+    /// socket inode 已对应到 PID 的帧数。
+    inode_matched_frames: u64,
+}
+
+/// 归属链路各环节的计数，供排查「没有可归属到应用的流量」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AttributionStats {
+    /// 抓到的帧数。
+    pub frames: u64,
+    /// 无法归属到进程的字节数。
+    pub unattributed_bytes: u64,
+    /// `/proc/net` 中的 socket 条目数。
+    pub sockets: usize,
+    /// 已建立映射的 socket inode 数。
+    pub inode_pids: usize,
+    /// 无权读取 fd 目录的进程数。
+    pub fd_scan_denied: usize,
+    /// 成功解析出 TCP/UDP 端口的帧数。
+    pub parsed_frames: u64,
+    /// 端口在本地 socket 表中命中的帧数。
+    pub port_matched_frames: u64,
+    /// socket inode 已对应到 PID 的帧数。
+    pub inode_matched_frames: u64,
+    /// 端口索引中的 socket inode 有多少已对应到 PID。
+    pub socket_inodes_mapped: usize,
 }
 
 impl Aggregator {
@@ -428,6 +495,11 @@ impl Aggregator {
             last_tables: now,
             refresh_interval,
             unattributed: 0,
+            frames: 0,
+            fd_scan_denied: 0,
+            parsed_frames: 0,
+            port_matched_frames: 0,
+            inode_matched_frames: 0,
         };
         aggregator.reload_tables();
         aggregator
@@ -446,7 +518,9 @@ impl Aggregator {
             }
         }
         self.port_index = PortIndex::build(&sockets);
-        self.inode_pid = scan_inode_pids(&self.proc_root);
+        let scan = scan_inode_pids_detailed(&self.proc_root);
+        self.inode_pid = scan.inode_pid;
+        self.fd_scan_denied = scan.denied;
     }
 
     /// 喂入一帧；无法归属的字节单独累计，绝不分配给随机 PID。
@@ -456,6 +530,7 @@ impl Aggregator {
 
     /// 喂入带网卡序号的一帧；序号 0 表示未知网卡。
     pub fn ingest_on(&mut self, frame: &[u8], ifindex: u32, now: Instant) {
+        self.frames += 1;
         if now.saturating_duration_since(self.last_tables) >= self.refresh_interval {
             self.reload_tables();
             self.last_tables = now;
@@ -464,14 +539,17 @@ impl Aggregator {
             self.unattributed += frame.len() as u64;
             return;
         };
+        self.parsed_frames += 1;
         let Some((direction, inode)) = self.port_index.direction(&flow) else {
             self.unattributed += flow.bytes;
             return;
         };
+        self.port_matched_frames += 1;
         let Some(&pid) = self.inode_pid.get(&inode) else {
             self.unattributed += flow.bytes;
             return;
         };
+        self.inode_matched_frames += 1;
         let entry = self.pending.entry((pid, ifindex)).or_insert((0, 0));
         match direction {
             Direction::Rx => entry.0 = entry.0.saturating_add(flow.bytes),
@@ -563,6 +641,25 @@ impl Aggregator {
 
     pub fn unattributed_bytes(&self) -> u64 {
         self.unattributed
+    }
+
+    /// 归属链路各环节的计数。
+    pub fn stats(&self) -> AttributionStats {
+        AttributionStats {
+            frames: self.frames,
+            unattributed_bytes: self.unattributed,
+            sockets: self.port_index.len(),
+            inode_pids: self.inode_pid.len(),
+            fd_scan_denied: self.fd_scan_denied,
+            parsed_frames: self.parsed_frames,
+            port_matched_frames: self.port_matched_frames,
+            inode_matched_frames: self.inode_matched_frames,
+            socket_inodes_mapped: self
+                .port_index
+                .inodes()
+                .filter(|inode| self.inode_pid.contains_key(inode))
+                .count(),
+        }
     }
 }
 
@@ -769,7 +866,20 @@ mod tests {
             .expect("socket owner should be attributed");
         assert_eq!(sample.sample.rx_bps, rx.len() as u64 / 2);
         assert_eq!(sample.sample.tx_bps, 0);
-        assert_eq!(aggregator.unattributed_bytes(), 0);
+        assert_eq!(
+            aggregator.unattributed_bytes(),
+            0,
+            "fixture frames must all be attributed"
+        );
+        let stats = aggregator.stats();
+        assert_eq!(stats.frames, 1);
+        assert_eq!(stats.sockets, 1);
+        assert_eq!(stats.inode_pids, 1);
+        assert_eq!(stats.fd_scan_denied, 0);
+        assert_eq!(stats.parsed_frames, 1);
+        assert_eq!(stats.port_matched_frames, 1);
+        assert_eq!(stats.inode_matched_frames, 1);
+        assert_eq!(stats.socket_inodes_mapped, 1);
 
         let unknown = ethernet_tcp(50000, 9999, 10);
         aggregator.ingest(&unknown, base + Duration::from_secs(2));
@@ -778,6 +888,30 @@ mod tests {
             unknown.len() as u64,
             "unmatched ports must not be assigned to a random PID"
         );
+    }
+
+    #[test]
+    fn inode_scan_counts_processes_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        fixture_process(dir.path(), 123, "demo", 1000, 4242);
+        fixture_process(dir.path(), 456, "hidden", 1001, 4243);
+        let hidden_fd = dir.path().join("456").join("fd");
+        let mut permissions = fs::metadata(&hidden_fd).unwrap().permissions();
+        let original = permissions.mode();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o000);
+        fs::set_permissions(&hidden_fd, permissions.clone()).unwrap();
+        // 测试以 root 运行时不受权限位影响。
+        let unreadable = fs::read_dir(&hidden_fd).is_err();
+
+        let scan = scan_inode_pids_detailed(dir.path());
+        // 恢复权限，保证临时目录能被清理。
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, original);
+        fs::set_permissions(&hidden_fd, permissions).unwrap();
+
+        assert_eq!(scan.inode_pid, HashMap::from([(4242, 123)]));
+        assert_eq!(scan.denied, usize::from(unreadable));
     }
 
     fn counter(aggregator: &Aggregator, ifindex: u32) -> Option<CounterRow> {
