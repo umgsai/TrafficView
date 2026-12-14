@@ -1,3 +1,24 @@
+trafficview (1.7.0-1) unstable; urgency=medium
+
+  * 设置界面「历史」页新增「当日应用排行」：选中某天时列出各应用的上传、下载
+    流量与占比，最多 10 个应用，其余合并为「其他应用」，并单列「未能归属」。
+  * 新增配置 history.app_usage（默认关闭）与 [app_names] 手动别名；「存储设置」
+    增加「按应用统计」开关。历史数据无法补记，开启后从下一次采样开始记录。
+  * deb 新收录 AF_PACKET 特权 helper trafficviewd-ebpf、系统单元
+    trafficviewd-afpacket.service 与 D-Bus 策略 com.trafficview.Ebpf1.conf。
+    helper 以 root 运行，保留 CAP_NET_RAW、CAP_SYS_PTRACE 与 CAP_DAC_READ_SEARCH，
+    安装后不自动启用，需执行
+    sudo systemctl enable --now trafficviewd-afpacket.service。
+  * helper 新增 GetProcessCounters：按「进程 × 网卡」返回启动以来的累计流量，
+    抓包跳过回环网卡。守护进程新增 D-Bus 方法 GetAppUsage，命令行新增
+    trafficview history apps [YYYY-MM-DD]。
+  * 历史库 schema 由 1 升级到 2，新增 app_day 表；老库自动升级，总量数据不变。
+    回退到 1.6.0 需先备份或删除 history.db。
+  * 各应用的数字是下限：经代理/VPN 的流量、短暂运行的进程与系统服务的流量
+    无法归属，会计入「未能归属」。AF_PACKET 的 CPU 开销尚未在真实网卡上实测。
+
+ -- TrafficView Maintainers <maintainers@trafficview.invalid>  Sat, 13 Dec 2026 18:00:00 +0800
+
 trafficview (1.6.0-1) unstable; urgency=medium
 
   * 悬浮窗第三行右侧新增已用内存 / 总内存，与 MEM 使用率同色、同列对齐。

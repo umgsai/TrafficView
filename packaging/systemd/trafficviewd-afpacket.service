@@ -9,14 +9,20 @@ Type=simple
 ExecStart=/usr/bin/trafficviewd-ebpf --backend af-packet
 Restart=on-failure
 RestartSec=3
-# AF_PACKET 需要 CAP_NET_RAW；读取 /proc/<pid>/fd 归属进程仍以 root 运行。
-CapabilityBoundingSet=CAP_NET_RAW
-AmbientCapabilities=CAP_NET_RAW
+# AF_PACKET 需要 CAP_NET_RAW；把数据包归属到应用要读取其他用户进程的
+# /proc/<pid>/fd，这既需要 CAP_SYS_PTRACE（跨用户读进程信息），也需要
+# CAP_DAC_READ_SEARCH（绕过 fd 目录的 0700 权限）——只保留 CAP_NET_RAW 与
+# CAP_SYS_PTRACE 时读取仍被拒绝，结果是所有流量都无法归属。安装后不自动启用，
+# 由用户在设置界面按提示开启。
+CapabilityBoundingSet=CAP_NET_RAW CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
+AmbientCapabilities=CAP_NET_RAW CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes
 PrivateDevices=no
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
 
 [Install]
 WantedBy=multi-user.target

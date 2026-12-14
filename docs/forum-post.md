@@ -4,9 +4,9 @@
 
 ![悬浮窗与托盘](https://raw.githubusercontent.com/umgsai/TrafficView/master/docs/images/overlay.png)
 
-当前版本 **v1.6.0**，提供 amd64 的 deb 包。本次为悬浮窗补充已用内存 / 总内存，
-第三行右侧与 MEM 使用率同列、同色，并将右侧整列适当左移。
-详见 [1.6.0 发行说明](releases/1.6.0.md)。
+当前版本 **v1.7.0**，提供 amd64 的 deb 包。本次为历史页新增「当日应用排行」，按天
+列出各应用的上传、下载流量；功能默认关闭，数字是下限并单列未能归属的部分。
+详见 [1.7.0 发行说明](releases/1.7.0.md)。
 
 ## 为什么又造一个轮子
 
@@ -19,7 +19,7 @@ Windows 下 TrafficMonitor 几乎是装机必备：桌面角落一行实时上�
 
 于是干脆自己写一个：常驻悬浮窗 + 托盘 + 历史统计 + 告警，同时把数据以 D-Bus 和多种格式开放给别的面板消费。
 
-## 现在能用的功能（v1.6.0）
+## 现在能用的功能（v1.7.0）
 
 ### 悬浮窗
 
@@ -45,6 +45,19 @@ SQLite 按分钟、日、月聚合。设置界面「历史」页有流量月历�
 trafficview history today
 trafficview history month --iface enp0s3
 ```
+
+### 按应用统计（v1.7.0 新增，默认关闭）
+
+想知道「今天微信用了多少、浏览器用了多少」，可以打开「历史 → 存储设置 → 按应用统计」。
+选中某一天，历史页会列出各应用的上传、下载流量和占比；命令行用 `trafficview history apps`。
+
+```bash
+sudo systemctl enable --now trafficviewd-afpacket.service   # 启用随包提供的 helper
+```
+
+它依靠一个以 root 运行的小程序把数据包归属到进程（需要抓包权限和读取其他进程信息的权限），不开启就不会运行；
+数据只存本机。要说明的是，**各应用的数字是下限**：走代理或 VPN 的流量会记到代理名下，
+短暂运行的进程、系统服务的流量无法归属，这些会单列为「未能归属」。
 
 ### 告警
 
@@ -120,7 +133,7 @@ CPU 这一项差一点点达标，5s 采样对照是 0.133%，说明单次采样
 Debian / Ubuntu / Deepin：
 
 ```bash
-sudo dpkg -i trafficview_1.6.0-1_amd64.deb
+sudo dpkg -i trafficview_1.7.0-1_amd64.deb
 ```
 
 安装后登录时由 `/usr/libexec/trafficview-session` 拉起 daemon、托盘和悬浮窗（X11 与 Wayland 都会拉起）；也可以交给 systemd：
@@ -149,7 +162,7 @@ cargo build --manifest-path frontends/settings/Cargo.toml   # 设置界面
 
 - 只有 Debian 包，rpm/AppImage 还没做
 - 设置界面需要 GTK4 / libadwaita，Ubuntu 22.04 及更早版本装不上；后续计划把核心功能拆成不依赖 GTK 的独立包
-- 进程级流量目前是半成品：`backend=ebpf|af_packet|auto` 可配，但 deb 不含特权 helper，eBPF 内核侧仍是占位实现，选到会明确降级并给出原因
+- 按应用统计只统计当前活动网卡，数字是下限；AF_PACKET 抓包在高流量下的 CPU 开销还没有在真实网卡上实测。eBPF 后端仍是占位实现，选到会明确降级并给出原因
 - Ubuntu 24.04 曾记录到运行异常，尚未复测
 
 ## 想听的意见

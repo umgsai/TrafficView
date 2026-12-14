@@ -29,6 +29,7 @@ trait Daemon1 {
         scope: &str,
         anchor: &str,
     ) -> zbus::Result<HashMap<String, OwnedValue>>;
+    fn get_app_usage(&self, ymd: &str) -> zbus::Result<HashMap<String, OwnedValue>>;
     fn get_interface_details(&self) -> zbus::Result<HashMap<String, OwnedValue>>;
     fn get_config(&self) -> zbus::Result<HashMap<String, OwnedValue>>;
     fn update_config(&self, updates: HashMap<String, OwnedValue>) -> zbus::Result<()>;
@@ -172,6 +173,12 @@ fn plugins_value(enabled: bool) -> OwnedValue {
 fn history_value(days: u32) -> OwnedValue {
     let mut map: HashMap<String, Value<'static>> = HashMap::new();
     map.insert("retention_days".into(), Value::from(days));
+    OwnedValue::try_from(Value::from(map)).unwrap()
+}
+
+fn app_usage_value(enabled: bool) -> OwnedValue {
+    let mut map: HashMap<String, Value<'static>> = HashMap::new();
+    map.insert("app_usage".into(), Value::from(enabled));
     OwnedValue::try_from(Value::from(map)).unwrap()
 }
 
@@ -503,4 +510,68 @@ async fn sample_signal_is_monotonic_and_missing_interface_is_rejected() {
         stamps.push(u64::try_from(&args.snapshot["ts_ms"]).unwrap());
     }
     assert!(stamps[1] > stamps[0], "ts_ms must increase: {stamps:?}");
+}
+
+async fn app_usage_status(proxy: &Daemon1Proxy<'_>, ymd: &str) -> (String, String) {
+    let reply = proxy.get_app_usage(ymd).await.unwrap();
+    let status = String::try_from(reply["status"].try_clone().unwrap()).unwrap();
+    let reason = String::try_from(reply["reason"].try_clone().unwrap()).unwrap();
+    (status, reason)
+}
+
+#[tokio::test]
+async fn app_usage_reports_disabled_unavailable_and_validates_dates() {
+    let _guard = BUS_LOCK.lock().await;
+    let harness = TestDaemon::spawn().await.unwrap();
+    let proxy = harness.proxy().await.unwrap();
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+
+    // 日期格式非法时不伪造数据。
+    let error = proxy.get_app_usage("2026-13-01").await.unwrap_err();
+    assert!(
+        error.to_string().contains("invalid date"),
+        "unexpected error: {error:?}"
+    );
+
+    // 默认关闭：返回明确的 disabled 状态。
+    assert_eq!(app_usage_status(&proxy, &today).await.0, "disabled");
+
+    // 开启后测试会话里没有特权 helper：状态变为 unavailable 并说明原因。
+    proxy
+        .update_config(HashMap::from([("history".into(), app_usage_value(true))]))
+        .await
+        .unwrap();
+    let config = proxy.get_config().await.unwrap();
+    let history: HashMap<String, OwnedValue> =
+        config["history"].try_clone().unwrap().try_into().unwrap();
+    assert!(bool::try_from(&history["app_usage"]).unwrap());
+    // 测试机上恰好运行着 helper 时会进入 no_data/ok，此时不能报 unavailable。
+    // 无论 helper 是否存在，开启后都必须真的去查询一次，不能一直停在 waiting。
+    let waiting = "waiting for the process traffic helper";
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (status, reason) = app_usage_status(&proxy, &today).await;
+        if status != "disabled" && reason != waiting {
+            assert!(
+                matches!(status.as_str(), "unavailable" | "no_data" | "ok"),
+                "{status}"
+            );
+            if status == "unavailable" {
+                assert!(!reason.is_empty(), "unavailable must explain why");
+            }
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "app usage never queried the helper after enabling: {status} / {reason}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // 关闭后恢复 disabled，历史库其余字段不受影响。
+    proxy
+        .update_config(HashMap::from([("history".into(), app_usage_value(false))]))
+        .await
+        .unwrap();
+    assert_eq!(app_usage_status(&proxy, &today).await.0, "disabled");
 }

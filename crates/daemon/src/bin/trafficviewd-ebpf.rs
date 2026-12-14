@@ -4,15 +4,20 @@
 //! `com.trafficview.Ebpf1`，并按调用者 UID 过滤结果；root 可取全部用户。
 
 use std::{
-    collections::HashMap,
-    path::PathBuf,
-    sync::{Arc, Mutex},
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Instant,
 };
 
 use anyhow::Context;
 use trafficview_core::ProcessTrafficSample;
-use trafficview_daemon::netprobe::{filter_by_uid, Aggregator};
+use trafficview_daemon::netprobe::{
+    filter_by_uid, loopback_indices, Aggregator, AttributionStats, CounterRow,
+};
 use zbus::zvariant::{OwnedValue, Value};
 
 const BUS_NAME: &str = "com.trafficview.Ebpf1";
@@ -31,6 +36,38 @@ struct Helper {
     reason: String,
     capabilities: Vec<String>,
     aggregator: Option<Arc<Mutex<Aggregator>>>,
+    /// 是否已因 fd 目录不可读输出过警告。
+    denied_warned: AtomicBool,
+}
+
+/// 归属链路的计数：抓包、socket 表与进程映射各环节是否正常。
+fn diagnostics_value(stats: AttributionStats) -> OwnedValue {
+    let mut map: HashMap<String, Value<'static>> = HashMap::new();
+    map.insert("frames".into(), Value::from(stats.frames));
+    map.insert(
+        "unattributed_bytes".into(),
+        Value::from(stats.unattributed_bytes),
+    );
+    map.insert("sockets".into(), Value::from(stats.sockets as u64));
+    map.insert("inode_pids".into(), Value::from(stats.inode_pids as u64));
+    map.insert(
+        "fd_scan_denied".into(),
+        Value::from(stats.fd_scan_denied as u64),
+    );
+    map.insert("parsed_frames".into(), Value::from(stats.parsed_frames));
+    map.insert(
+        "port_matched_frames".into(),
+        Value::from(stats.port_matched_frames),
+    );
+    map.insert(
+        "inode_matched_frames".into(),
+        Value::from(stats.inode_matched_frames),
+    );
+    map.insert(
+        "socket_inodes_mapped".into(),
+        Value::from(stats.socket_inodes_mapped as u64),
+    );
+    owned(Value::from(map))
 }
 
 #[zbus::interface(name = "com.trafficview.Ebpf1")]
@@ -55,6 +92,38 @@ impl Helper {
             aggregator.refresh(Instant::now())
         };
         Ok(processes_reply(&filter_by_uid(samples, caller)))
+    }
+
+    /// 返回调用者 UID 可见的全部进程累计计数器（进程 × 网卡），供每日应用统计使用。
+    async fn get_process_counters(
+        &self,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+        #[zbus(connection)] connection: &zbus::Connection,
+    ) -> zbus::fdo::Result<HashMap<String, OwnedValue>> {
+        let Some(aggregator) = &self.aggregator else {
+            return Ok(counters_reply(&[], 0));
+        };
+        let Some(caller) = caller_uid(connection, &header).await else {
+            // 无法确认调用者身份时拒绝返回任何进程名。
+            return Ok(counters_reply(&[], u32::MAX));
+        };
+        let (rows, stats) = {
+            let mut aggregator = aggregator
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            aggregator.settle_counters(Instant::now());
+            (aggregator.counter_rows(), aggregator.stats())
+        };
+        // 读不到其他用户进程的 fd 目录时所有流量都无法归属；只在首次出现时提示。
+        if stats.fd_scan_denied > 0 && !self.denied_warned.swap(true, Ordering::Relaxed) {
+            tracing::warn!(
+                denied = stats.fd_scan_denied,
+                "cannot read /proc/<pid>/fd for some processes; CAP_SYS_PTRACE and CAP_DAC_READ_SEARCH are required"
+            );
+        }
+        let mut reply = counters_reply(&rows, caller);
+        reply.insert("diagnostics".into(), diagnostics_value(stats));
+        Ok(reply)
     }
 
     async fn get_backend_status(&self) -> HashMap<String, OwnedValue> {
@@ -93,6 +162,29 @@ fn processes_reply(samples: &[ProcessTrafficSample]) -> HashMap<String, OwnedVal
     reply
 }
 
+/// 累计计数器的总线表示：`counters` 为 `a{sv}` 数组，每行一个「进程 × 网卡」。
+fn counters_reply(rows: &[CounterRow], caller_uid: u32) -> HashMap<String, OwnedValue> {
+    let rows = rows
+        .iter()
+        .filter(|row| caller_uid == 0 || row.uid == caller_uid)
+        .map(|row| {
+            let mut entry: HashMap<String, Value<'static>> = HashMap::new();
+            entry.insert("pid".into(), Value::from(row.pid));
+            entry.insert("start_time".into(), Value::from(row.start_time));
+            entry.insert("name".into(), Value::from(row.name.clone()));
+            entry.insert("exe".into(), Value::from(row.exe.clone()));
+            entry.insert("uid".into(), Value::from(row.uid));
+            entry.insert("ifindex".into(), Value::from(row.ifindex));
+            entry.insert("rx_total".into(), Value::from(row.rx_total));
+            entry.insert("tx_total".into(), Value::from(row.tx_total));
+            Value::from(entry)
+        })
+        .collect::<Vec<Value<'static>>>();
+    let mut reply = HashMap::new();
+    reply.insert("counters".into(), owned(Value::from(rows)));
+    reply
+}
+
 async fn caller_uid(
     connection: &zbus::Connection,
     header: &zbus::message::Header<'_>,
@@ -121,17 +213,32 @@ fn open_af_packet() -> std::io::Result<libc::c_int> {
     }
 }
 
-fn spawn_capture(fd: libc::c_int, aggregator: Arc<Mutex<Aggregator>>) {
+fn spawn_capture(fd: libc::c_int, aggregator: Arc<Mutex<Aggregator>>, loopback: Arc<HashSet<u32>>) {
     std::thread::spawn(move || {
         let mut buffer = vec![0u8; 65_536];
+        // 记录网卡序号，让累计计数器能按网卡拆分；回环流量不计入。
+        let mut address: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
         loop {
-            let read = unsafe { libc::recv(fd, buffer.as_mut_ptr().cast(), buffer.len(), 0) };
+            let mut length = libc::socklen_t::try_from(std::mem::size_of::<libc::sockaddr_ll>())
+                .expect("sockaddr_ll size fits in socklen_t");
+            let read = unsafe {
+                libc::recvfrom(
+                    fd,
+                    buffer.as_mut_ptr().cast(),
+                    buffer.len(),
+                    0,
+                    (&mut address as *mut libc::sockaddr_ll).cast(),
+                    &mut length,
+                )
+            };
             if read > 0 {
                 let now = Instant::now();
                 let mut aggregator = aggregator
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                aggregator.ingest(&buffer[..read as usize], now);
+                if !loopback.contains(&u32::try_from(address.sll_ifindex).unwrap_or(u32::MAX)) {
+                    aggregator.ingest_on(&buffer[..read as usize], address.sll_ifindex as u32, now);
+                }
             } else {
                 let error = std::io::Error::last_os_error();
                 if error.kind() == std::io::ErrorKind::Interrupted {
@@ -195,7 +302,8 @@ async fn main() -> anyhow::Result<()> {
                     PathBuf::from("/proc"),
                     Instant::now(),
                 )));
-                spawn_capture(fd, aggregator.clone());
+                let loopback = Arc::new(loopback_indices(Path::new("/sys/class/net")));
+                spawn_capture(fd, aggregator.clone(), loopback);
                 (
                     "af_packet",
                     true,
@@ -220,6 +328,7 @@ async fn main() -> anyhow::Result<()> {
         reason,
         capabilities,
         aggregator,
+        denied_warned: AtomicBool::new(false),
     };
     let _connection = zbus::connection::Builder::system()
         .context("cannot connect to the system bus")?

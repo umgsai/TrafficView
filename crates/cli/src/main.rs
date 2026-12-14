@@ -107,6 +107,13 @@ enum HistoryScope {
         #[arg(long)]
         json: bool,
     },
+    /// 某天各应用的上传/下载排行（省略日期表示今天；需要开启按应用统计）。
+    Apps {
+        /// YYYY-MM-DD
+        date: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -163,6 +170,7 @@ fn main() -> Result<()> {
         Commands::History { command } => match command {
             HistoryScope::Today { iface, json } => history("day", &iface, json),
             HistoryScope::Month { iface, json } => history("month", &iface, json),
+            HistoryScope::Apps { date, json } => history_apps(date.as_deref(), json),
         },
         Commands::Interfaces { json } => interfaces(json),
         Commands::Overlay { session } => {
@@ -573,6 +581,81 @@ fn history(scope: &str, iface: &str, json: bool) -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+/// `trafficview history apps [DATE]`：某天各应用的流量排行，只通过 D-Bus 查询。
+///
+/// 各应用的数字是下限：找不到对应进程的流量单列为未归属。
+fn history_apps(date: Option<&str>, json: bool) -> Result<()> {
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let date = date.unwrap_or(&today);
+    let reply = call_daemon_reply("GetAppUsage", &(date))?;
+    let status = field_string(&reply, "status")?;
+    let reason = field_string(&reply, "reason")?;
+    let entries = Vec::<OwnedValue>::try_from(field(&reply, "apps")?.try_clone()?)
+        .context("apps is not an array of variants")?;
+    let mut apps = Vec::with_capacity(entries.len());
+    for entry in &entries {
+        let dict = as_dict(entry)?;
+        apps.push(serde_json::json!({
+            "id": field_string(&dict, "id")?,
+            "name": field_string(&dict, "name")?,
+            "rx": field_u64(&dict, "rx")?,
+            "tx": field_u64(&dict, "tx")?,
+        }));
+    }
+    let total_rx = field_u64(&reply, "total_rx")?;
+    let total_tx = field_u64(&reply, "total_tx")?;
+    let unattributed_rx = field_u64(&reply, "unattributed_rx")?;
+    let unattributed_tx = field_u64(&reply, "unattributed_tx")?;
+    if json {
+        let value = serde_json::json!({
+            "date": date,
+            "status": status,
+            "reason": reason,
+            "apps": apps,
+            "total_rx": total_rx,
+            "total_tx": total_tx,
+            "attributed_rx": field_u64(&reply, "attributed_rx")?,
+            "attributed_tx": field_u64(&reply, "attributed_tx")?,
+            "unattributed_rx": unattributed_rx,
+            "unattributed_tx": unattributed_tx,
+        });
+        println!("{}", serde_json::to_string(&value)?);
+        return Ok(());
+    }
+    match status.as_str() {
+        "disabled" => println!(
+            "{date}  app usage history is disabled; turn on \"Per-app usage\" in the settings window"
+        ),
+        "unavailable" => println!("{date}  app usage history is unavailable: {reason}"),
+        "no_data" => println!("{date}  no app usage data"),
+        _ => {}
+    }
+    if status != "ok" {
+        return Ok(());
+    }
+    use trafficview_core::format::format_bytes;
+    println!(
+        "{date}  rx {}  tx {}",
+        format_bytes(total_rx),
+        format_bytes(total_tx)
+    );
+    for entry in &apps {
+        let name = entry["name"].as_str().unwrap_or_default();
+        let id = entry["id"].as_str().unwrap_or_default();
+        println!(
+            "  {name} ({id})  rx {}  tx {}",
+            format_bytes(entry["rx"].as_u64().unwrap_or(0)),
+            format_bytes(entry["tx"].as_u64().unwrap_or(0))
+        );
+    }
+    println!(
+        "  unattributed  rx {}  tx {}",
+        format_bytes(unattributed_rx),
+        format_bytes(unattributed_tx)
+    );
     Ok(())
 }
 

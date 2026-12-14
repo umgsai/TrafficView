@@ -198,8 +198,21 @@ pub const ZH: &[(&str, &str)] = &[
     ("settings.history.retry", "重试"),
     ("settings.history.storage.group", "存储设置"),
     ("settings.history.retention_days.title", "历史保留天数"),
-    ("settings.history.retention_days.subtitle", "1–3650；仅影响分钟明细，日汇总永久保留"),
+    ("settings.history.retention_days.subtitle", "1–3650；分钟明细与按应用明细按此保留，日汇总永久保留"),
     ("settings.history.timezone.title", "时区（空=系统本地，或 UTC / +08:00）"),
+    ("settings.history.app_usage.title", "按应用统计"),
+    ("settings.history.app_usage.subtitle", "记录每天各应用的上传、下载流量，用于「当日应用排行」。需要用管理员权限启用系统服务，数据只保存在本机。"),
+    ("settings.history.apps.group", "当日应用排行"),
+    ("settings.history.apps.disabled", "按应用统计未开启。开启后从下一次采样开始记录，之前的日子无法补记。"),
+    ("settings.history.apps.unavailable", "无法统计应用流量：{reason}"),
+    ("settings.history.apps.helper_hint", "需要安装包含 trafficviewd-afpacket 服务的版本，并执行一次：sudo systemctl enable --now trafficviewd-afpacket.service"),
+    ("settings.history.apps.no_data", "当天还没有可归属到应用的流量"),
+    ("settings.history.apps.note", "各应用的数字是下限：经代理或 VPN 的流量、短暂运行的进程等无法归到具体应用，会计入「未能归属」。"),
+    ("settings.history.apps.values", "↑ {upload}  ↓ {download}"),
+    ("settings.history.apps.other", "其他应用"),
+    ("settings.history.apps.unattributed", "未能归属"),
+    ("settings.history.apps.enable", "立即开启"),
+    ("settings.history.apps.summary", "已归属 {attributed} · 未能归属 {unattributed}"),
     ("settings.advanced.page", "插件与高级"),
     ("settings.advanced.group_plugins", "插件"),
     ("settings.advanced.plugins_enabled.title", "启用插件"),
@@ -375,8 +388,21 @@ pub const EN: &[(&str, &str)] = &[
     ("settings.history.retry", "Retry"),
     ("settings.history.storage.group", "Storage settings"),
     ("settings.history.retention_days.title", "History retention (days)"),
-    ("settings.history.retention_days.subtitle", "1–3650; affects minute-level details only; daily summaries are kept permanently"),
+    ("settings.history.retention_days.subtitle", "1–3650; minute-level and per-app details are kept for this long, daily summaries are kept permanently"),
     ("settings.history.timezone.title", "Timezone (empty = system local, or UTC / +08:00)"),
+    ("settings.history.app_usage.title", "Per-app usage"),
+    ("settings.history.app_usage.subtitle", "Record each app's daily upload and download traffic for the daily app ranking. Requires a system service enabled with administrator rights; data stays on this device."),
+    ("settings.history.apps.group", "Apps on this day"),
+    ("settings.history.apps.disabled", "Per-app usage is off. Once turned on, recording starts with the next sample; earlier days cannot be filled in."),
+    ("settings.history.apps.unavailable", "App usage is unavailable: {reason}"),
+    ("settings.history.apps.helper_hint", "Install a package that ships trafficviewd-afpacket.service, then run once: sudo systemctl enable --now trafficviewd-afpacket.service"),
+    ("settings.history.apps.no_data", "No traffic was attributed to any app on this day"),
+    ("settings.history.apps.note", "Per-app figures are lower bounds: traffic through proxies or VPNs and short-lived processes cannot be attributed and is counted as unattributed."),
+    ("settings.history.apps.values", "↑ {upload}  ↓ {download}"),
+    ("settings.history.apps.other", "Other apps"),
+    ("settings.history.apps.unattributed", "Unattributed"),
+    ("settings.history.apps.enable", "Turn on now"),
+    ("settings.history.apps.summary", "{attributed} attributed · {unattributed} unattributed"),
     ("settings.advanced.page", "Plugins & Advanced"),
     ("settings.advanced.group_plugins", "Plugins"),
     ("settings.advanced.plugins_enabled.title", "Enable plugins"),
@@ -474,6 +500,6 @@ mod tests {
 
     #[test]
     fn translation_table_is_complete() {
-        assert_eq!(ZH.len(), 174, "文案表应包含全部 174 条 GUI 文本");
+        assert_eq!(ZH.len(), 187, "文案表应包含全部 187 条 GUI 文本");
     }
 }

@@ -19,8 +19,8 @@ use zbus::zvariant::OwnedValue;
 use crate::autostart;
 use crate::config_model::{UiAlertRule, UiConfig, UiItem};
 use crate::dbus::{
-    ClientEvent, DaemonClient, DailyTrafficDayView, PeriodTotalView, TrafficOverviewView,
-    TrafficRangeView,
+    AppUsageView, ClientEvent, DaemonClient, DailyTrafficDayView, PeriodTotalView,
+    TrafficOverviewView, TrafficRangeView,
 };
 use crate::summary::{
     bar_fraction, calendar_month, fill_days, month_first, month_last, month_weeks, parse_date,
@@ -39,6 +39,9 @@ const SMOOTHING_VALUES: &[&str] = &["none", "moving_average_3", "ema"];
 const THEME_VALUES: &[&str] = &["auto", "light", "dark"];
 const OVERLAY_UNIT_VALUES: &[&str] = &["bytes", "bits"];
 const PROCESS_BACKEND_VALUES: &[&str] = &["off", "ebpf", "af_packet", "auto"];
+/// 应用排行逐个列出的最多应用数；其余合并为「其他应用」。
+const APP_RANKING_LIMIT: usize = 10;
+
 const WEEKDAY_KEYS: [&str; 7] = [
     "settings.history.weekday.mon",
     "settings.history.weekday.tue",
@@ -54,6 +57,10 @@ const WEEKDAY_KEYS: [&str; 7] = [
 enum HistoryIntent {
     SelectDay(NaiveDate),
     SelectWeek(NaiveDate),
+    /// 重新读取某天的应用排行。
+    RefreshApps(NaiveDate),
+    /// 打开「按应用统计」开关并立即提交。
+    EnableAppUsage,
 }
 
 fn weekday_label(lang: Language, date: NaiveDate) -> &'static str {
@@ -212,6 +219,11 @@ struct AppState {
     history_period_row: adw::ActionRow,
     history_breakdown_box: gtk::ListBox,
     history_interface_box: gtk::ListBox,
+    /// 「存储设置」里的按应用统计开关。
+    history_app_usage: adw::SwitchRow,
+    /// 选中某天时显示的应用排行分组。
+    history_apps_group: adw::PreferencesGroup,
+    history_apps_box: gtk::ListBox,
     retention_days: adw::SpinRow,
     timezone: adw::EntryRow,
 
@@ -305,10 +317,17 @@ impl AppState {
             ClientEvent::TrafficRange(scope, anchor, result) => {
                 self.handle_traffic_range(scope, anchor, result);
             }
+            ClientEvent::AppUsage(date, result) => {
+                self.handle_app_usage(date, result);
+            }
             ClientEvent::UpdateResult(result) => match result {
                 Ok(()) => {
                     self.dirty.set(false);
                     self.show_toast(tr(self.lang, "settings.saved"));
+                    // 开关刚切换时立即刷新排行，反映 helper 的可用状态。
+                    if self.history_visible.get() && self.history_scope.get() == SummaryScope::Day {
+                        self.request_app_usage(&self.anchor_string(SummaryScope::Day));
+                    }
                     if self.pending_language_reopen_hint.replace(false) {
                         self.show_toast(tr(self.lang, "settings.language_reopen_hint"));
                     }
@@ -417,6 +436,14 @@ impl AppState {
         match intent {
             HistoryIntent::SelectDay(date) => self.select_day(date),
             HistoryIntent::SelectWeek(date) => self.select_week(date),
+            HistoryIntent::RefreshApps(date) => {
+                self.request_app_usage(&date.format("%Y-%m-%d").to_string());
+            }
+            HistoryIntent::EnableAppUsage => {
+                self.history_app_usage.set_active(true);
+                let cfg = self.collect_config();
+                self.client.update_config(&cfg);
+            }
         }
     }
 
@@ -656,6 +683,199 @@ impl AppState {
         ));
         self.rebuild_breakdown(range);
         self.rebuild_interfaces(range);
+        // 应用排行只针对具体某一天。
+        if scope == SummaryScope::Day {
+            self.history_apps_group.set_visible(true);
+            self.request_app_usage(&range.start);
+        } else {
+            self.history_apps_group.set_visible(false);
+        }
+    }
+
+    fn request_app_usage(&self, date: &str) {
+        self.clear_apps();
+        self.history_apps_box.append(&self.apps_message(
+            tr(self.lang, "settings.history.loading"),
+            "",
+            None,
+        ));
+        if self.connected.get() {
+            self.client.query_app_usage(date);
+        }
+    }
+
+    fn clear_apps(&self) {
+        while let Some(child) = self.history_apps_box.first_child() {
+            self.history_apps_box.remove(&child);
+        }
+    }
+
+    fn handle_app_usage(&self, date: String, result: Result<AppUsageView, String>) {
+        // 只接受当前选中日期的响应，丢弃切换日期后迟到的结果。
+        if self.history_scope.get() != SummaryScope::Day
+            || date != self.anchor_string(SummaryScope::Day)
+            || !self.connected.get()
+        {
+            return;
+        }
+        self.clear_apps();
+        let view = match result {
+            Ok(view) => view,
+            Err(reason) => {
+                let title = trf(self.lang, "settings.history.error", &[("reason", &reason)]);
+                self.history_apps_box.append(&self.apps_message(
+                    &title,
+                    "",
+                    Some(HistoryIntent::RefreshApps(*self.history_anchor.borrow())),
+                ));
+                return;
+            }
+        };
+        match view.status.as_str() {
+            "disabled" => {
+                let row = self.apps_message(
+                    tr(self.lang, "settings.history.apps.disabled"),
+                    "",
+                    Some(HistoryIntent::EnableAppUsage),
+                );
+                self.history_apps_box.append(&row);
+            }
+            "unavailable" => {
+                // 只有 helper 没有运行时才提示安装与启用命令。
+                let subtitle = if view.reason.contains("service") || view.reason.contains("helper")
+                {
+                    tr(self.lang, "settings.history.apps.helper_hint")
+                } else {
+                    ""
+                };
+                let row = self.apps_message(
+                    &trf(
+                        self.lang,
+                        "settings.history.apps.unavailable",
+                        &[("reason", &view.reason)],
+                    ),
+                    subtitle,
+                    Some(HistoryIntent::RefreshApps(*self.history_anchor.borrow())),
+                );
+                self.history_apps_box.append(&row);
+            }
+            "no_data" => {
+                let row =
+                    self.apps_message(tr(self.lang, "settings.history.apps.no_data"), "", None);
+                self.history_apps_box.append(&row);
+            }
+            _ => self.render_app_rows(&view),
+        }
+    }
+
+    /// 一行说明文字，右侧可带「重试」或「立即开启」按钮。
+    fn apps_message(
+        &self,
+        title: &str,
+        subtitle: &str,
+        action: Option<HistoryIntent>,
+    ) -> adw::ActionRow {
+        let row = adw::ActionRow::new();
+        row.set_title(title);
+        row.set_subtitle(subtitle);
+        row.set_title_lines(0);
+        row.set_subtitle_lines(0);
+        if let Some(intent) = action {
+            let button = gtk::Button::with_label(tr(
+                self.lang,
+                match intent {
+                    HistoryIntent::EnableAppUsage => "settings.history.apps.enable",
+                    _ => "settings.history.retry",
+                },
+            ));
+            if matches!(intent, HistoryIntent::EnableAppUsage) {
+                button.add_css_class("suggested-action");
+            }
+            button.set_valign(gtk::Align::Center);
+            let sender = self.history_intent.clone();
+            button.connect_clicked(move |_| {
+                let _ = sender.try_send(intent);
+            });
+            row.add_suffix(&button);
+        }
+        row
+    }
+
+    /// 应用排行：前几名逐个列出，其余合并为「其他应用」，最后是「未能归属」。
+    fn render_app_rows(&self, view: &AppUsageView) {
+        let total = checked_total(view.total_rx, view.total_tx).unwrap_or(0);
+        let mut other = (0u64, 0u64);
+        for (index, app) in view.apps.iter().enumerate() {
+            if index < APP_RANKING_LIMIT {
+                self.history_apps_box
+                    .append(&self.app_row(&app.name, app.rx, app.tx, total));
+            } else {
+                other.0 = other.0.saturating_add(app.rx);
+                other.1 = other.1.saturating_add(app.tx);
+            }
+        }
+        if other.0 > 0 || other.1 > 0 {
+            let name = tr(self.lang, "settings.history.apps.other");
+            self.history_apps_box
+                .append(&self.app_row(name, other.0, other.1, total));
+        }
+        if view.unattributed_rx > 0 || view.unattributed_tx > 0 {
+            let name = tr(self.lang, "settings.history.apps.unattributed");
+            self.history_apps_box.append(&self.app_row(
+                name,
+                view.unattributed_rx,
+                view.unattributed_tx,
+                total,
+            ));
+        }
+        let attributed = checked_total(view.attributed_rx, view.attributed_tx)
+            .map(format_bytes)
+            .unwrap_or_else(|| "--".into());
+        let unattributed = checked_total(view.unattributed_rx, view.unattributed_tx)
+            .map(format_bytes)
+            .unwrap_or_else(|| "--".into());
+        let summary = trf(
+            self.lang,
+            "settings.history.apps.summary",
+            &[("attributed", &attributed), ("unattributed", &unattributed)],
+        );
+        self.history_apps_box.append(&self.apps_message(
+            &summary,
+            tr(self.lang, "settings.history.apps.note"),
+            None,
+        ));
+    }
+
+    /// 一个应用一行：名称与流量在上，占比条在下。
+    fn app_row(&self, name: &str, rx: u64, tx: u64, total: u64) -> gtk::ListBoxRow {
+        let row = gtk::ListBoxRow::new();
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        content.set_margin_top(8);
+        content.set_margin_bottom(8);
+        content.set_margin_start(12);
+        content.set_margin_end(12);
+
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let title = gtk::Label::new(Some(name));
+        title.set_hexpand(true);
+        title.set_xalign(0.0);
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let values = gtk::Label::new(Some(&app_values_text(self.lang, rx, tx)));
+        values.add_css_class("numeric");
+        line.append(&title);
+        line.append(&values);
+
+        let bar = gtk::DrawingArea::new();
+        bar.set_content_height(6);
+        bar.set_hexpand(true);
+        bar.set_draw_func(move |_, cr, width, height| {
+            draw_share_bar(cr, f64::from(width), f64::from(height), rx, tx, total);
+        });
+
+        content.append(&line);
+        content.append(&bar);
+        row.set_child(Some(&content));
+        row
     }
 
     fn rebuild_breakdown(&self, range: &TrafficRangeView) {
@@ -876,6 +1096,7 @@ impl AppState {
         self.retention_days
             .set_value(f64::from(cfg.history_retention_days));
         self.timezone.set_text(&cfg.history_timezone);
+        self.history_app_usage.set_active(cfg.history_app_usage);
 
         self.plugins_enabled.set_active(cfg.plugins_enabled);
         combo_set_value(
@@ -916,6 +1137,7 @@ impl AppState {
 
         cfg.history_retention_days = self.retention_days.value() as u32;
         cfg.history_timezone = self.timezone.text().to_string();
+        cfg.history_app_usage = self.history_app_usage.is_active();
 
         cfg.plugins_enabled = self.plugins_enabled.is_active();
         cfg.process_traffic_backend =
@@ -1222,6 +1444,12 @@ fn on_activate(app: &adw::Application) {
     retention_days.set_title(tr(lang, "settings.history.retention_days.title"));
     retention_days.set_subtitle(tr(lang, "settings.history.retention_days.subtitle"));
 
+    let history_app_usage = adw::SwitchRow::new();
+    history_app_usage.set_title(tr(lang, "settings.history.app_usage.title"));
+    history_app_usage.set_subtitle(tr(lang, "settings.history.app_usage.subtitle"));
+    history_app_usage.set_title_lines(0);
+    history_app_usage.set_subtitle_lines(0);
+
     let timezone = adw::EntryRow::new();
     timezone.set_title(tr(lang, "settings.history.timezone.title"));
 
@@ -1480,10 +1708,19 @@ fn on_activate(app: &adw::Application) {
     g_history_interfaces.set_title(tr(lang, "settings.history.interfaces.group"));
     g_history_interfaces.add(&history_interface_box);
     history.append(&g_history_interfaces);
+    let history_apps_box = gtk::ListBox::new();
+    history_apps_box.add_css_class("boxed-list");
+    history_apps_box.set_selection_mode(gtk::SelectionMode::None);
+    let history_apps_group = adw::PreferencesGroup::new();
+    history_apps_group.set_title(tr(lang, "settings.history.apps.group"));
+    history_apps_group.set_visible(false);
+    history_apps_group.add(&history_apps_box);
+    history.append(&history_apps_group);
     let g_history_storage = adw::PreferencesGroup::new();
     g_history_storage.set_title(tr(lang, "settings.history.storage.group"));
     g_history_storage.add(&retention_days);
     g_history_storage.add(&timezone);
+    g_history_storage.add(&history_app_usage);
     history.append(&g_history_storage);
     stack.add_titled(
         &page_scroll(&history),
@@ -1614,6 +1851,7 @@ fn on_activate(app: &adw::Application) {
         overlay_skin.clone().upcast(),
         retention_days.clone().upcast(),
         timezone.clone().upcast(),
+        history_app_usage.clone().upcast(),
         plugins_enabled.clone().upcast(),
         process_backend.clone().upcast(),
     ];
@@ -1686,6 +1924,9 @@ fn on_activate(app: &adw::Application) {
         history_interface_box: history_interface_box.clone(),
         retention_days: retention_days.clone(),
         timezone: timezone.clone(),
+        history_app_usage: history_app_usage.clone(),
+        history_apps_group,
+        history_apps_box,
         plugins_enabled: plugins_enabled.clone(),
         process_backend: process_backend.clone(),
         collector_box: collector_box.clone(),
@@ -1756,6 +1997,7 @@ fn on_activate(app: &adw::Application) {
     wire_dirty(&state, &overlay_skin, "text");
     wire_dirty(&state, &retention_days, "value");
     wire_dirty(&state, &timezone, "text");
+    wire_dirty(&state, &history_app_usage, "active");
     wire_dirty(&state, &plugins_enabled, "active");
     wire_dirty(&state, &process_backend, "selected");
     wire_dirty(&state, &active_interface, "selected");
@@ -1895,6 +2137,45 @@ fn checked_total(rx: u64, tx: u64) -> Option<u64> {
     rx.checked_add(tx)
 }
 
+/// 应用行的流量文字：上传在前、下载在后，与月历日期格一致。
+fn app_values_text(lang: Language, rx: u64, tx: u64) -> String {
+    trf(
+        lang,
+        "settings.history.apps.values",
+        &[
+            ("download", &format_bytes(rx)),
+            ("upload", &format_bytes(tx)),
+        ],
+    )
+}
+
+/// 某个值占当日总流量的比例；总量为 0 时为 0。
+fn share_of_total(value: u64, total: u64) -> f64 {
+    if total == 0 {
+        return 0.0;
+    }
+    (value.min(total) as f64) / total as f64
+}
+
+/// 占比条：左段下载（深蓝），右段上传（浅蓝），底色为浅灰。
+fn draw_share_bar(cr: &gtk::cairo::Context, width: f64, height: f64, rx: u64, tx: u64, total: u64) {
+    cr.set_source_rgba(0.0, 0.0, 0.0, 0.10);
+    cr.rectangle(0.0, 0.0, width, height);
+    let _ = cr.fill();
+    let rx_width = width * share_of_total(rx, total);
+    let tx_width = width * share_of_total(tx, total);
+    cr.set_source_rgba(0.208, 0.518, 0.894, 1.0);
+    if rx_width > 0.0 {
+        cr.rectangle(0.0, 0.0, rx_width, height);
+        let _ = cr.fill();
+    }
+    cr.set_source_rgba(0.208, 0.518, 0.894, 0.55);
+    if tx_width > 0.0 {
+        cr.rectangle(rx_width, 0.0, tx_width, height);
+        let _ = cr.fill();
+    }
+}
+
 fn interface_details_text(lang: Language, rx: u64, tx: u64) -> String {
     let total = checked_total(rx, tx)
         .map(format_bytes)
@@ -1947,8 +2228,11 @@ fn mini_bar(fraction: f64, light: bool) -> gtk::DrawingArea {
 
 #[cfg(test)]
 mod tests {
-    use super::{checked_total, interface_value, period_meta, value_or_dash};
+    use super::{
+        app_values_text, checked_total, interface_value, period_meta, share_of_total, value_or_dash,
+    };
     use crate::dbus::PeriodTotalView;
+    use trafficview_core::i18n::Language;
 
     #[test]
     fn history_total_uses_checked_addition() {
@@ -1996,5 +2280,20 @@ mod tests {
     #[test]
     fn real_interface_is_kept() {
         assert_eq!(interface_value("enp0s3"), "enp0s3");
+    }
+
+    #[test]
+    fn app_values_list_upload_then_download() {
+        assert_eq!(
+            app_values_text(Language::Zh, 1024, 2048),
+            "↑ 2.0 KB  ↓ 1.0 KB"
+        );
+    }
+
+    #[test]
+    fn share_is_clamped_and_zero_without_traffic() {
+        assert_eq!(share_of_total(25, 100), 0.25);
+        assert_eq!(share_of_total(150, 100), 1.0);
+        assert_eq!(share_of_total(10, 0), 0.0);
     }
 }

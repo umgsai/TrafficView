@@ -55,6 +55,30 @@ pub struct TrafficRangeView {
     pub interfaces: Vec<InterfaceTrafficView>,
 }
 
+/// 某天某个应用的流量。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppUsageRowView {
+    pub id: String,
+    pub name: String,
+    pub rx: u64,
+    pub tx: u64,
+}
+
+/// `GetAppUsage` 的结果；`status` 为 ok | no_data | disabled | unavailable。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppUsageView {
+    pub date: String,
+    pub status: String,
+    pub reason: String,
+    pub apps: Vec<AppUsageRowView>,
+    pub total_rx: u64,
+    pub total_tx: u64,
+    pub attributed_rx: u64,
+    pub attributed_tx: u64,
+    pub unattributed_rx: u64,
+    pub unattributed_tx: u64,
+}
+
 pub const BUS_NAME: &str = "com.trafficview.Daemon1";
 pub const PATH: &str = "/com/trafficview/Daemon1";
 pub const INTERFACE: &str = "com.trafficview.Daemon1";
@@ -67,6 +91,8 @@ pub enum DbusCommand {
     QueryTrafficOverview,
     /// 查询日/周/月区间的逐日与按网卡明细。
     QueryTrafficRange(String, String),
+    /// 查询某天的应用流量排行。
+    QueryAppUsage(String),
     /// 提交一次完整的 `UpdateConfig`。
     UpdateConfig(HashMap<String, OwnedValue>),
     /// 退出 worker 线程。
@@ -85,6 +111,8 @@ pub enum ClientEvent {
     TrafficOverview(Result<TrafficOverviewView, String>),
     /// 区间查询结果附带请求参数，供 UI 丢弃迟到响应。
     TrafficRange(String, String, Result<TrafficRangeView, String>),
+    /// 应用排行的查询结果附带日期，供 UI 丢弃迟到响应。
+    AppUsage(String, Result<AppUsageView, String>),
     /// `UpdateConfig` 的结果：成功为空，失败为 daemon 返回的可展示原因。
     UpdateResult(Result<(), String>),
 }
@@ -125,6 +153,12 @@ impl DaemonClient {
 
     pub fn query_traffic_overview(&self) {
         let _ = self.command_tx.try_send(DbusCommand::QueryTrafficOverview);
+    }
+
+    pub fn query_app_usage(&self, date: &str) {
+        let _ = self
+            .command_tx
+            .try_send(DbusCommand::QueryAppUsage(date.to_owned()));
     }
 
     pub fn query_traffic_range(&self, scope: &str, anchor: &str) {
@@ -256,6 +290,11 @@ async fn run_session(
                             scope, anchor, result,
                         ));
                     }
+                    Ok(DbusCommand::QueryAppUsage(date)) => {
+                        let result = fetch_app_usage(&proxy, &date).await;
+                        let _ = event_tx
+                            .try_send(ClientEvent::AppUsage(date, result));
+                    }
                     Ok(DbusCommand::UpdateConfig(map)) => {
                         let result = update_config(&proxy, map).await;
                         let _ = event_tx.try_send(ClientEvent::UpdateResult(result));
@@ -333,6 +372,46 @@ async fn fetch_traffic_range(
         .deserialize::<HashMap<String, OwnedValue>>()
         .map_err(|error| format!("GetTrafficRange decode: {error}"))?;
     parse_traffic_range(&raw)
+}
+
+async fn fetch_app_usage(proxy: &Proxy<'_>, date: &str) -> Result<AppUsageView, String> {
+    let reply = proxy
+        .call_method("GetAppUsage", &(date))
+        .await
+        .map_err(|error| format!("GetAppUsage failed: {error}"))?;
+    let raw = reply
+        .body()
+        .deserialize::<HashMap<String, OwnedValue>>()
+        .map_err(|error| format!("GetAppUsage decode: {error}"))?;
+    parse_app_usage(&raw)
+}
+
+fn parse_app_usage(raw: &HashMap<String, OwnedValue>) -> Result<AppUsageView, String> {
+    let entries = Vec::<OwnedValue>::try_from(clone_field(raw, "apps")?)
+        .map_err(|error| format!("app usage reply 'apps': {error}"))?;
+    let mut apps = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let map = HashMap::<String, OwnedValue>::try_from(entry)
+            .map_err(|error| format!("app usage row: {error}"))?;
+        apps.push(AppUsageRowView {
+            id: field_string(&map, "id")?,
+            name: field_string(&map, "name")?,
+            rx: field_u64(&map, "rx")?,
+            tx: field_u64(&map, "tx")?,
+        });
+    }
+    Ok(AppUsageView {
+        date: field_string(raw, "date")?,
+        status: field_string(raw, "status")?,
+        reason: field_string(raw, "reason")?,
+        apps,
+        total_rx: field_u64(raw, "total_rx")?,
+        total_tx: field_u64(raw, "total_tx")?,
+        attributed_rx: field_u64(raw, "attributed_rx")?,
+        attributed_tx: field_u64(raw, "attributed_tx")?,
+        unattributed_rx: field_u64(raw, "unattributed_rx")?,
+        unattributed_tx: field_u64(raw, "unattributed_tx")?,
+    })
 }
 
 fn clone_field(map: &HashMap<String, OwnedValue>, key: &str) -> Result<OwnedValue, String> {
@@ -427,8 +506,8 @@ async fn update_config(proxy: &Proxy<'_>, map: HashMap<String, OwnedValue>) -> R
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_traffic_overview, parse_traffic_range, DailyTrafficDayView, InterfaceTrafficView,
-        PeriodTotalView, TrafficOverviewView, TrafficRangeView,
+        parse_app_usage, parse_traffic_overview, parse_traffic_range, DailyTrafficDayView,
+        InterfaceTrafficView, PeriodTotalView, TrafficOverviewView, TrafficRangeView,
     };
     use std::collections::HashMap;
     use zbus::zvariant::{OwnedValue, Value};
@@ -444,6 +523,41 @@ mod tests {
         map.insert("rx".into(), Value::from(rx));
         map.insert("tx".into(), Value::from(tx));
         Value::from(map)
+    }
+
+    fn app_usage_message() -> HashMap<String, OwnedValue> {
+        let mut row: HashMap<String, Value<'static>> = HashMap::new();
+        row.insert("id".into(), Value::from("wechat".to_string()));
+        row.insert("name".into(), Value::from("微信".to_string()));
+        row.insert("rx".into(), Value::from(500u64));
+        row.insert("tx".into(), Value::from(20u64));
+        let mut raw: HashMap<String, OwnedValue> = HashMap::new();
+        raw.insert("date".into(), owned(Value::from("2026-12-13".to_string())));
+        raw.insert("status".into(), owned(Value::from("ok".to_string())));
+        raw.insert("reason".into(), owned(Value::from(String::new())));
+        raw.insert("apps".into(), owned(Value::from(vec![Value::from(row)])));
+        raw.insert("total_rx".into(), owned(Value::from(1_200u64)));
+        raw.insert("total_tx".into(), owned(Value::from(300u64)));
+        raw.insert("attributed_rx".into(), owned(Value::from(500u64)));
+        raw.insert("attributed_tx".into(), owned(Value::from(20u64)));
+        raw.insert("unattributed_rx".into(), owned(Value::from(700u64)));
+        raw.insert("unattributed_tx".into(), owned(Value::from(280u64)));
+        raw
+    }
+
+    #[test]
+    fn app_usage_parses_rows_and_totals() {
+        let view = parse_app_usage(&app_usage_message()).unwrap();
+        assert_eq!(view.date, "2026-12-13");
+        assert_eq!(view.status, "ok");
+        assert_eq!(view.apps.len(), 1);
+        assert_eq!(view.apps[0].name, "微信");
+        assert_eq!((view.total_rx, view.total_tx), (1_200, 300));
+        assert_eq!((view.unattributed_rx, view.unattributed_tx), (700, 280));
+
+        let mut missing = app_usage_message();
+        missing.remove("total_tx");
+        assert!(parse_app_usage(&missing).unwrap_err().contains("total_tx"));
     }
 
     #[test]

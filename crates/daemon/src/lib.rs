@@ -1,4 +1,6 @@
 pub mod alerts;
+pub mod app_names;
+pub mod app_usage;
 pub mod dbus;
 pub mod history;
 pub mod netprobe;

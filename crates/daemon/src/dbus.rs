@@ -26,7 +26,11 @@ use zbus::{
     zvariant::{OwnedValue, Value},
 };
 
-use crate::service::SharedState;
+use crate::{
+    app_usage::{AppUsage, AppUsageReport, UsageStatus},
+    process_traffic::ProcessTrafficHandle,
+    service::SharedState,
+};
 
 pub const BUS_NAME: &str = "com.trafficview.Daemon1";
 pub const PATH: &str = "/com/trafficview/Daemon1";
@@ -122,6 +126,7 @@ impl Daemon1 {
         let mut state = self.state.write().await;
         let previous_backend = state.config.process_traffic.backend;
         let previous_interval_ms = state.config.sample_interval_ms;
+        let previous_app_usage = state.config.history.app_usage;
         let mut config = state.config.clone();
         apply_config_update(&mut config, &updates).map_err(zbus::fdo::Error::InvalidArgs)?;
         config.validate().map_err(zbus::fdo::Error::InvalidArgs)?;
@@ -147,7 +152,11 @@ impl Daemon1 {
         let process_interval =
             Duration::from_millis(u64::from(config.sample_interval_ms.max(1000)));
         let process_changed = process_backend != previous_backend
-            || config.sample_interval_ms != previous_interval_ms;
+            || config.sample_interval_ms != previous_interval_ms
+            || config.history.app_usage != previous_app_usage;
+        let app_usage = config.history.app_usage;
+        state.app_usage.set_enabled(config.history.app_usage);
+        state.app_names.set_aliases(config.app_names.clone());
         state.config = config;
         state.color_scheme = crate::theme::decide(state.config.theme, state.portal_scheme);
         if let Ok(mut engine) = state.alerts.lock() {
@@ -162,7 +171,7 @@ impl Daemon1 {
         }
         if let Some(monitor) = process_traffic {
             if process_changed {
-                monitor.restart(process_backend, process_interval);
+                monitor.restart(process_backend, process_interval, app_usage);
             }
         }
         let _ = Daemon1::config_changed(&context).await;
@@ -180,7 +189,6 @@ impl Daemon1 {
             .ok_or_else(|| zbus::fdo::Error::Failed("no sample available yet".into()))?;
         Ok(snapshot_to_dbus(snapshot))
     }
-
     /// M3 新增：按日/月查询历史。`iface_stable` 为空表示所有网卡求和。
     async fn get_traffic_summary(
         &self,
@@ -227,6 +235,49 @@ impl Daemon1 {
                 .map_err(|error| zbus::fdo::Error::Failed(error.to_string()))?
         };
         Ok(traffic_overview_to_dbus(&overview))
+    }
+
+    /// 某天各应用的上传/下载排行；状态为 ok | no_data | disabled | unavailable。
+    async fn get_app_usage(&self, ymd: &str) -> zbus::fdo::Result<HashMap<String, OwnedValue>> {
+        if let Err(error) = crate::history::parse_day(ymd) {
+            return Err(zbus::fdo::Error::InvalidArgs(error.to_string()));
+        }
+        let (app_usage, monitor, history, resolver) = {
+            let state = self.state.read().await;
+            (
+                state.app_usage.clone(),
+                state.process_traffic.clone(),
+                state.history.clone(),
+                state.app_names.clone(),
+            )
+        };
+        let report = match app_usage_status(&app_usage, monitor.as_deref()) {
+            UsageStatus::Disabled => AppUsageReport::status_only(ymd, "disabled"),
+            UsageStatus::Unavailable(reason) => {
+                AppUsageReport::status_only(ymd, "unavailable").with_reason(reason)
+            }
+            UsageStatus::Ready => {
+                let Some(history) = history else {
+                    return Err(zbus::fdo::Error::Failed(
+                        "traffic history is unavailable".into(),
+                    ));
+                };
+                let store = history
+                    .lock()
+                    .map_err(|_| zbus::fdo::Error::Failed("history mutex is poisoned".into()))?;
+                let (total, rows) = match store
+                    .day_total(ymd)
+                    .and_then(|total| store.app_day(ymd).map(|rows| (total, rows)))
+                {
+                    Ok(value) => value,
+                    Err(error) => return Err(zbus::fdo::Error::Failed(error.to_string())),
+                };
+                let mut report = AppUsageReport::build(ymd, total, rows, app_usage.pending(ymd));
+                resolver.resolve(&mut report.apps);
+                report
+            }
+        };
+        Ok(app_usage_to_dbus(&report))
     }
 
     /// M5 新增：日/周/月区间明细。`anchor` 为区间内任意日期（`YYYY-MM-DD`），
@@ -630,7 +681,46 @@ fn daily_traffic_value(day: &DailyTrafficDay) -> Value<'static> {
 }
 
 /// `GetTrafficRange` 的固定返回键：scope/start/end/rx/tx/days/interfaces。
-pub fn traffic_range_to_dbus(range: &RangeTraffic) -> HashMap<String, OwnedValue> {
+pub fn app_usage_to_dbus(report: &AppUsageReport) -> HashMap<String, OwnedValue> {
+    let apps = report
+        .apps
+        .iter()
+        .map(|row| {
+            let mut entry: HashMap<String, Value<'static>> = HashMap::new();
+            entry.insert("id".into(), Value::from(row.app.clone()));
+            entry.insert("name".into(), Value::from(row.name.clone()));
+            entry.insert("rx".into(), Value::from(row.rx));
+            entry.insert("tx".into(), Value::from(row.tx));
+            Value::from(entry)
+        })
+        .collect::<Vec<Value<'static>>>();
+    let mut reply = HashMap::new();
+    reply.insert("date".into(), owned(Value::from(report.date.clone())));
+    reply.insert("status".into(), owned(Value::from(report.status)));
+    reply.insert("reason".into(), owned(Value::from(report.reason.clone())));
+    reply.insert("apps".into(), owned(Value::from(apps)));
+    reply.insert("total_rx".into(), owned(Value::from(report.total_rx)));
+    reply.insert("total_tx".into(), owned(Value::from(report.total_tx)));
+    reply.insert(
+        "attributed_rx".into(),
+        owned(Value::from(report.attributed_rx)),
+    );
+    reply.insert(
+        "attributed_tx".into(),
+        owned(Value::from(report.attributed_tx)),
+    );
+    reply.insert(
+        "unattributed_rx".into(),
+        owned(Value::from(report.unattributed_rx)),
+    );
+    reply.insert(
+        "unattributed_tx".into(),
+        owned(Value::from(report.unattributed_tx)),
+    );
+    reply
+}
+
+fn traffic_range_to_dbus(range: &RangeTraffic) -> HashMap<String, OwnedValue> {
     let days = range
         .days
         .iter()
@@ -960,8 +1050,26 @@ pub fn config_to_dbus(config: &Config) -> HashMap<String, OwnedValue> {
     top
 }
 
+/// 应用统计是否可用：开关关闭为 `Disabled`；否则取决于轮询器最近一次查询的结果。
+pub fn app_usage_status(usage: &AppUsage, monitor: Option<&ProcessTrafficHandle>) -> UsageStatus {
+    if usage.status() == UsageStatus::Disabled {
+        return UsageStatus::Disabled;
+    }
+    let Some(monitor) = monitor else {
+        return UsageStatus::Unavailable("process traffic monitor is not running".into());
+    };
+    if let Some(reason) = monitor.counters_error() {
+        return UsageStatus::Unavailable(reason);
+    }
+    if monitor.counters().is_none() {
+        return UsageStatus::Unavailable("waiting for the process traffic helper".into());
+    }
+    UsageStatus::Ready
+}
+
 fn history_value(config: &HistoryConfig) -> Value<'static> {
     let mut map: HashMap<String, Value<'static>> = HashMap::new();
+    map.insert("app_usage".into(), Value::from(config.app_usage));
     map.insert("retention_days".into(), Value::from(config.retention_days));
     map.insert("timezone".into(), Value::from(config.timezone.clone()));
     Value::from(map)
@@ -1224,6 +1332,7 @@ fn apply_history(
     for (key, value) in map {
         let path = format!("history.{key}");
         match key.as_str() {
+            "app_usage" => config.app_usage = as_bool(cloned(value, &path)?, &path)?,
             "retention_days" => config.retention_days = as_u32(cloned(value, &path)?, &path)?,
             "timezone" => config.timezone = as_string(cloned(value, &path)?, &path)?,
             other => return Err(format!("unknown config key 'history.{other}'")),

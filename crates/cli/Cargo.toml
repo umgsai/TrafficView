@@ -13,6 +13,7 @@ clap = { version = "4", features = ["derive"] }
 serde = "1"
 serde_json = "1"
 toml = "0.8"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 zbus = "4"
 trafficview-core = { path = "../core" }
 trafficview-collectors = { path = "../collectors" }

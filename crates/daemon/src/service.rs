@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use chrono::Utc;
+use chrono::{Local, Utc};
 use tokio::sync::{watch, RwLock};
 use tracing::{debug, info, warn};
 use trafficview_collectors::{
@@ -35,6 +35,8 @@ use zbus::object_server::SignalContext;
 
 use crate::{
     alerts::{self, AlertEngine, Metric},
+    app_names::NameResolver,
+    app_usage::AppUsage,
     dbus::{snapshot_to_dbus, Daemon1, BUS_NAME, PATH},
     history::HistoryStore,
     network::{self, NetSelector},
@@ -91,6 +93,10 @@ pub struct SharedState {
     pub plugin_supervisor: Option<Arc<PluginSupervisor>>,
     /// 可选进程流量消费者；默认 backend=off 时只发布关闭原因。
     pub process_traffic: Option<Arc<ProcessTrafficHandle>>,
+    /// 每日应用流量统计；默认关闭。
+    pub app_usage: Arc<AppUsage>,
+    /// 应用显示名解析（别名 → 桌面快捷方式 → 进程名）。
+    pub app_names: Arc<NameResolver>,
     pub shutdown: watch::Sender<bool>,
 }
 
@@ -148,7 +154,10 @@ pub async fn run_with_options(
         process_backend,
         process_interval,
         shutdown_tx.subscribe(),
+        config.history.app_usage,
     ));
+    let app_names = Arc::new(NameResolver::from_env(config.app_names.clone()));
+    let app_usage = Arc::new(AppUsage::new(config.history.app_usage, Instant::now()));
     let state = Arc::new(RwLock::new(SharedState {
         config,
         snapshot: None,
@@ -163,6 +172,8 @@ pub async fn run_with_options(
         collector_status: BTreeMap::new(),
         plugin_supervisor: plugin_supervisor.clone(),
         process_traffic: Some(process_traffic.clone()),
+        app_usage,
+        app_names,
         shutdown: shutdown_tx,
     }));
     let daemon = Daemon1::new(state.clone(), config_store);
@@ -203,6 +214,7 @@ pub async fn run_with_options(
     }
     let _ = state.read().await.shutdown.send(true);
     let _ = task.await;
+    flush_app_usage(&state).await;
     if let Some(supervisor) = plugin_supervisor {
         supervisor.stop();
     }
@@ -517,6 +529,7 @@ async fn scheduler(
             debug!(iface = %chosen, "discarding a network baseline-only frame");
             continue;
         };
+        record_app_usage(&state, &process_traffic, &details, &chosen).await;
         if active.smoothed_iface.as_deref() != Some(chosen.as_str()) {
             active.smoothing.reset();
             active.smoothed_iface = Some(chosen.clone());
@@ -753,6 +766,71 @@ async fn record_history(
         if let Err(error) = result {
             warn!(%error, iface = %name, "cannot persist traffic history");
         }
+    }
+}
+
+/// 把 helper 的累计计数器并入当日应用表，并按周期落盘。
+async fn record_app_usage(
+    state: &Arc<RwLock<SharedState>>,
+    monitor: &Option<Arc<ProcessTrafficHandle>>,
+    details: &[InterfaceInfo],
+    chosen: &str,
+) {
+    let Some(monitor) = monitor else {
+        return;
+    };
+    let app_usage = state.read().await.app_usage.clone();
+    let Some(rows) = monitor.counters() else {
+        return;
+    };
+    // 历史总量以当前活动网卡为准，应用流量只保留同一网卡的计数器。
+    let ifindex = details
+        .iter()
+        .find(|iface| iface.name == chosen)
+        .map(|iface| iface.ifindex);
+    let (history, ymd) = current_ymd(state).await;
+    let now = Instant::now();
+    if let Some((ymd, rows)) = app_usage.take_due(now, &ymd, false) {
+        persist_app_usage(history.as_ref(), &ymd, &rows);
+    }
+    app_usage.add(&rows, ifindex, &ymd);
+}
+
+/// 退出时把当日尚未落盘的应用数据写入历史库。
+async fn flush_app_usage(state: &Arc<RwLock<SharedState>>) {
+    let app_usage = state.read().await.app_usage.clone();
+    let (history, ymd) = current_ymd(state).await;
+    if let Some((ymd, rows)) = app_usage.take_due(Instant::now(), &ymd, true) {
+        persist_app_usage(history.as_ref(), &ymd, &rows);
+    }
+}
+
+/// 历史库与当前本地日期；日期口径与历史总量一致。
+async fn current_ymd(
+    state: &Arc<RwLock<SharedState>>,
+) -> (Option<Arc<Mutex<HistoryStore>>>, String) {
+    let history = state.read().await.history.clone();
+    let from_store = history
+        .as_ref()
+        .and_then(|history| history.lock().ok().map(|store| store.day_key(Utc::now())));
+    let ymd = from_store.unwrap_or_else(|| Local::now().format("%Y-%m-%d").to_string());
+    (history, ymd)
+}
+
+fn persist_app_usage(
+    history: Option<&Arc<Mutex<HistoryStore>>>,
+    ymd: &str,
+    rows: &[crate::history::AppDayRow],
+) {
+    let Some(history) = history else {
+        return;
+    };
+    let Ok(mut store) = history.lock() else {
+        warn!("history mutex is poisoned; skipping app usage flush");
+        return;
+    };
+    if let Err(error) = store.add_app_usage(ymd, rows) {
+        warn!(%error, date = %ymd, "cannot persist app usage history");
     }
 }
 

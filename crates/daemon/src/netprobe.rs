@@ -173,6 +173,20 @@ impl PortIndex {
             .get(&(flow.protocol, flow.src_port))
             .map(|&inode| (Direction::Tx, inode))
     }
+
+    /// 索引中的「协议 × 本地端口」条目数。
+    pub fn len(&self) -> usize {
+        self.by_port.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_port.is_empty()
+    }
+
+    /// 索引中全部 socket inode，用于检查 inode→PID 映射的覆盖率。
+    pub fn inodes(&self) -> impl Iterator<Item = u64> + '_ {
+        self.by_port.values().copied()
+    }
 }
 
 pub fn parse_socket_link(link: &str) -> Option<u64> {
@@ -182,29 +196,49 @@ pub fn parse_socket_link(link: &str) -> Option<u64> {
         .ok()
 }
 
-/// 扫描 `/proc/<pid>/fd` 建立 inode→PID 映射（短周期刷新）。
-pub fn scan_inode_pids(proc_root: &Path) -> HashMap<u64, u32> {
+/// 一次 `/proc/<pid>/fd` 扫描的结果。
+#[derive(Debug, Default)]
+pub struct InodeScan {
+    pub inode_pid: HashMap<u64, u32>,
+    /// 因权限不足无法读取 fd 目录的进程数；这类进程的流量都无法归属。
+    pub denied: usize,
+}
+
+/// 扫描 `/proc/<pid>/fd` 建立 inode→PID 映射，并统计无权读取的进程。
+pub fn scan_inode_pids_detailed(proc_root: &Path) -> InodeScan {
+    let mut scan = InodeScan::default();
     let Ok(entries) = fs::read_dir(proc_root) else {
-        return HashMap::new();
+        return scan;
     };
-    let mut map = HashMap::new();
     for entry in entries.flatten() {
         let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
             continue;
         };
-        let Ok(fds) = fs::read_dir(entry.path().join("fd")) else {
-            continue;
+        let fds = match fs::read_dir(entry.path().join("fd")) {
+            Ok(fds) => fds,
+            // 进程刚退出时目录会消失，不算权限问题。
+            Err(error) => {
+                if error.kind() == std::io::ErrorKind::PermissionDenied {
+                    scan.denied += 1;
+                }
+                continue;
+            }
         };
         for fd in fds.flatten() {
             let Ok(link) = fs::read_link(fd.path()) else {
                 continue;
             };
             if let Some(inode) = parse_socket_link(&link.to_string_lossy()) {
-                map.insert(inode, pid);
+                scan.inode_pid.insert(inode, pid);
             }
         }
     }
-    map
+    scan
+}
+
+/// 扫描 `/proc/<pid>/fd` 建立 inode→PID 映射（短周期刷新）。
+pub fn scan_inode_pids(proc_root: &Path) -> HashMap<u64, u32> {
+    scan_inode_pids_detailed(proc_root).inode_pid
 }
 
 /// 读取进程 UID、comm 与 starttime；starttime 用于识别 PID 重用。
@@ -229,6 +263,41 @@ pub fn read_process_meta(proc_root: &Path, pid: u32) -> Option<ProcessMeta> {
         uid,
         start_time,
     })
+}
+
+/// 读取可执行文件路径；进程已退出或无权读取时返回 `None`。
+pub fn read_process_exe(proc_root: &Path, pid: u32) -> Option<String> {
+    fs::read_link(proc_root.join(pid.to_string()).join("exe"))
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+/// 回环网卡的序号集合；sysfs 不可读时返回空集合。
+///
+/// 每个网卡目录下的 `ifindex` 是序号，`flags` 是十六进制的接口标志，
+/// bit 3（`IFF_LOOPBACK`，0x8）标记回环。
+pub fn loopback_indices(net_root: &Path) -> HashSet<u32> {
+    let mut result = HashSet::new();
+    let Ok(entries) = fs::read_dir(net_root) else {
+        return result;
+    };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let (Ok(index), Ok(flags)) = (
+            fs::read_to_string(dir.join("ifindex")),
+            fs::read_to_string(dir.join("flags")),
+        ) else {
+            continue;
+        };
+        let Some(index) = index.trim().parse().ok() else {
+            continue;
+        };
+        let hex = flags.trim().trim_start_matches("0x");
+        if u32::from_str_radix(hex, 16).is_ok_and(|value| value & 0x8 != 0) {
+            result.insert(index);
+        }
+    }
+    result
 }
 
 /// 内核/helper 计数器可能 reset；倒退时返回 `None`，只重建基线。
@@ -324,17 +393,83 @@ pub fn filter_by_uid(samples: Vec<TaggedSample>, caller_uid: u32) -> Vec<Process
         .collect()
 }
 
+/// 「进程 × 网卡」的累计计数器；进程存活期间只增不减，供守护进程做每日累计。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CounterRow {
+    pub pid: u32,
+    pub start_time: u64,
+    pub name: String,
+    /// 可执行文件路径；读取失败时为空字符串。
+    pub exe: String,
+    pub uid: u32,
+    pub ifindex: u32,
+    pub rx_total: u64,
+    pub tx_total: u64,
+}
+
+impl CounterRow {
+    fn new(proc_root: &Path, meta: &ProcessMeta, ifindex: u32) -> Self {
+        Self {
+            pid: meta.pid,
+            start_time: meta.start_time,
+            name: meta.name.clone(),
+            exe: read_process_exe(proc_root, meta.pid).unwrap_or_default(),
+            uid: meta.uid,
+            ifindex,
+            rx_total: 0,
+            tx_total: 0,
+        }
+    }
+}
+
 /// AF_PACKET 聚合器：帧归属、周期差分与总量维护。
+///
+/// `ingest` 按「进程 × 网卡」暂存字节；`refresh`/`settle` 把暂存字节并入
+/// 当前速率（`RateTracker`）与累计计数器（`counter_rows`）。
 pub struct Aggregator {
     proc_root: PathBuf,
     net_root: PathBuf,
     tracker: RateTracker,
     port_index: PortIndex,
     inode_pid: HashMap<u64, u32>,
-    pending: HashMap<u32, (u64, u64)>,
+    pending: HashMap<(u32, u32), (u64, u64)>,
+    counters: HashMap<(u32, u32), CounterRow>,
     last_tables: Instant,
     refresh_interval: Duration,
     unattributed: u64,
+    /// 收到的帧数（含回环之外的全部帧），用于确认抓包在工作。
+    frames: u64,
+    /// 最近一次扫描中无权读取 fd 目录的进程数。
+    fd_scan_denied: usize,
+    /// 成功解析出 TCP/UDP 端口的帧数。
+    parsed_frames: u64,
+    /// 端口在本地 socket 表中命中的帧数。
+    port_matched_frames: u64,
+    /// socket inode 已对应到 PID 的帧数。
+    inode_matched_frames: u64,
+}
+
+/// 归属链路各环节的计数，供排查「没有可归属到应用的流量」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AttributionStats {
+    /// 抓到的帧数。
+    pub frames: u64,
+    /// 无法归属到进程的字节数。
+    pub unattributed_bytes: u64,
+    /// `/proc/net` 中的 socket 条目数。
+    pub sockets: usize,
+    /// 已建立映射的 socket inode 数。
+    pub inode_pids: usize,
+    /// 无权读取 fd 目录的进程数。
+    pub fd_scan_denied: usize,
+    /// 成功解析出 TCP/UDP 端口的帧数。
+    pub parsed_frames: u64,
+    /// 端口在本地 socket 表中命中的帧数。
+    pub port_matched_frames: u64,
+    /// socket inode 已对应到 PID 的帧数。
+    pub inode_matched_frames: u64,
+    /// 端口索引中的 socket inode 有多少已对应到 PID。
+    pub socket_inodes_mapped: usize,
 }
 
 impl Aggregator {
@@ -356,9 +491,15 @@ impl Aggregator {
             port_index: PortIndex::default(),
             inode_pid: HashMap::new(),
             pending: HashMap::new(),
+            counters: HashMap::new(),
             last_tables: now,
             refresh_interval,
             unattributed: 0,
+            frames: 0,
+            fd_scan_denied: 0,
+            parsed_frames: 0,
+            port_matched_frames: 0,
+            inode_matched_frames: 0,
         };
         aggregator.reload_tables();
         aggregator
@@ -377,11 +518,19 @@ impl Aggregator {
             }
         }
         self.port_index = PortIndex::build(&sockets);
-        self.inode_pid = scan_inode_pids(&self.proc_root);
+        let scan = scan_inode_pids_detailed(&self.proc_root);
+        self.inode_pid = scan.inode_pid;
+        self.fd_scan_denied = scan.denied;
     }
 
     /// 喂入一帧；无法归属的字节单独累计，绝不分配给随机 PID。
     pub fn ingest(&mut self, frame: &[u8], now: Instant) {
+        self.ingest_on(frame, 0, now);
+    }
+
+    /// 喂入带网卡序号的一帧；序号 0 表示未知网卡。
+    pub fn ingest_on(&mut self, frame: &[u8], ifindex: u32, now: Instant) {
+        self.frames += 1;
         if now.saturating_duration_since(self.last_tables) >= self.refresh_interval {
             self.reload_tables();
             self.last_tables = now;
@@ -390,43 +539,127 @@ impl Aggregator {
             self.unattributed += frame.len() as u64;
             return;
         };
+        self.parsed_frames += 1;
         let Some((direction, inode)) = self.port_index.direction(&flow) else {
             self.unattributed += flow.bytes;
             return;
         };
+        self.port_matched_frames += 1;
         let Some(&pid) = self.inode_pid.get(&inode) else {
             self.unattributed += flow.bytes;
             return;
         };
-        let entry = self.pending.entry(pid).or_insert((0, 0));
+        self.inode_matched_frames += 1;
+        let entry = self.pending.entry((pid, ifindex)).or_insert((0, 0));
         match direction {
             Direction::Rx => entry.0 = entry.0.saturating_add(flow.bytes),
             Direction::Tx => entry.1 = entry.1.saturating_add(flow.bytes),
         }
     }
 
-    /// 产出本周期样本；仅包含当前仍存活且仍持有 socket 的进程。
-    pub fn refresh(&mut self, now: Instant) -> Vec<TaggedSample> {
+    /// 刷新映射表，把暂存字节并入累计计数器；返回仍存活进程的跨网卡合计增量。
+    ///
+    /// 返回值只包含「本周期有流量或仍持有 socket」的进程，供速率计算使用。
+    fn settle(&mut self, now: Instant) -> Vec<(ProcessMeta, u64, u64)> {
         if now.saturating_duration_since(self.last_tables) >= self.refresh_interval {
             self.reload_tables();
             self.last_tables = now;
         }
-        let mut pids: HashSet<u32> = self.pending.keys().copied().collect();
-        pids.extend(self.inode_pid.values().copied());
-        let mut deltas = Vec::with_capacity(pids.len());
-        for pid in pids {
+        let mut socket_pids: HashSet<u32> = self.pending.keys().map(|key| key.0).collect();
+        socket_pids.extend(self.inode_pid.values().copied());
+        let mut all_pids = socket_pids.clone();
+        all_pids.extend(self.counters.keys().map(|key| key.0));
+        let mut alive = HashSet::new();
+        let mut deltas = Vec::with_capacity(socket_pids.len());
+        for pid in all_pids {
             let Some(meta) = read_process_meta(&self.proc_root, pid) else {
                 continue;
             };
-            let (rx, tx) = self.pending.get(&pid).copied().unwrap_or((0, 0));
-            deltas.push((meta, rx, tx));
+            alive.insert(pid);
+            let keys: Vec<(u32, u32)> = self
+                .pending
+                .keys()
+                .filter(|key| key.0 == pid)
+                .copied()
+                .collect();
+            let mut rx = 0u64;
+            let mut tx = 0u64;
+            for key in keys {
+                let Some((delta_rx, delta_tx)) = self.pending.remove(&key) else {
+                    continue;
+                };
+                self.add_counter(&meta, key.1, delta_rx, delta_tx);
+                rx = rx.saturating_add(delta_rx);
+                tx = tx.saturating_add(delta_tx);
+            }
+            if socket_pids.contains(&pid) {
+                deltas.push((meta, rx, tx));
+            }
         }
         self.pending.clear();
+        self.counters.retain(|key, _| alive.contains(&key.0));
+        deltas
+    }
+
+    fn add_counter(&mut self, meta: &ProcessMeta, ifindex: u32, rx: u64, tx: u64) {
+        let key = (meta.pid, ifindex);
+        let entry = self
+            .counters
+            .entry(key)
+            .or_insert_with(|| CounterRow::new(&self.proc_root, meta, ifindex));
+        // PID 被复用：视为新进程，从 0 重新累计。
+        if entry.start_time != meta.start_time {
+            *entry = CounterRow::new(&self.proc_root, meta, ifindex);
+        }
+        entry.name.clone_from(&meta.name);
+        entry.uid = meta.uid;
+        entry.rx_total = entry.rx_total.saturating_add(rx);
+        entry.tx_total = entry.tx_total.saturating_add(tx);
+    }
+
+    /// 产出本周期样本；仅包含当前仍存活且仍持有 socket 的进程。
+    pub fn refresh(&mut self, now: Instant) -> Vec<TaggedSample> {
+        let deltas = self.settle(now);
         self.tracker.tick(now, &deltas)
+    }
+
+    /// 只把暂存字节并入累计计数器，不改动速率状态。
+    pub fn settle_counters(&mut self, now: Instant) {
+        let _ = self.settle(now);
+    }
+
+    /// 全部进程的累计计数器，按进程号与网卡序号排序。
+    pub fn counter_rows(&self) -> Vec<CounterRow> {
+        let mut rows: Vec<CounterRow> = self.counters.values().cloned().collect();
+        rows.sort_by(|left, right| {
+            left.pid
+                .cmp(&right.pid)
+                .then_with(|| left.ifindex.cmp(&right.ifindex))
+        });
+        rows
     }
 
     pub fn unattributed_bytes(&self) -> u64 {
         self.unattributed
+    }
+
+    /// 归属链路各环节的计数。
+    pub fn stats(&self) -> AttributionStats {
+        AttributionStats {
+            frames: self.frames,
+            unattributed_bytes: self.unattributed,
+            sockets: self.port_index.len(),
+            inode_pids: self.inode_pid.len(),
+            fd_scan_denied: self.fd_scan_denied,
+            parsed_frames: self.parsed_frames,
+            port_matched_frames: self.port_matched_frames,
+            inode_matched_frames: self.inode_matched_frames,
+            socket_inodes_mapped: self
+                .port_index
+                .inodes()
+                .filter(|inode| self.inode_pid.contains_key(inode))
+                .count(),
+        }
     }
 }
 
@@ -633,7 +866,20 @@ mod tests {
             .expect("socket owner should be attributed");
         assert_eq!(sample.sample.rx_bps, rx.len() as u64 / 2);
         assert_eq!(sample.sample.tx_bps, 0);
-        assert_eq!(aggregator.unattributed_bytes(), 0);
+        assert_eq!(
+            aggregator.unattributed_bytes(),
+            0,
+            "fixture frames must all be attributed"
+        );
+        let stats = aggregator.stats();
+        assert_eq!(stats.frames, 1);
+        assert_eq!(stats.sockets, 1);
+        assert_eq!(stats.inode_pids, 1);
+        assert_eq!(stats.fd_scan_denied, 0);
+        assert_eq!(stats.parsed_frames, 1);
+        assert_eq!(stats.port_matched_frames, 1);
+        assert_eq!(stats.inode_matched_frames, 1);
+        assert_eq!(stats.socket_inodes_mapped, 1);
 
         let unknown = ethernet_tcp(50000, 9999, 10);
         aggregator.ingest(&unknown, base + Duration::from_secs(2));
@@ -641,6 +887,156 @@ mod tests {
             aggregator.unattributed_bytes(),
             unknown.len() as u64,
             "unmatched ports must not be assigned to a random PID"
+        );
+    }
+
+    #[test]
+    fn inode_scan_counts_processes_it_cannot_read() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        fixture_process(dir.path(), 123, "demo", 1000, 4242);
+        fixture_process(dir.path(), 456, "hidden", 1001, 4243);
+        let hidden_fd = dir.path().join("456").join("fd");
+        let mut permissions = fs::metadata(&hidden_fd).unwrap().permissions();
+        let original = permissions.mode();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o000);
+        fs::set_permissions(&hidden_fd, permissions.clone()).unwrap();
+        // 测试以 root 运行时不受权限位影响。
+        let unreadable = fs::read_dir(&hidden_fd).is_err();
+
+        let scan = scan_inode_pids_detailed(dir.path());
+        // 恢复权限，保证临时目录能被清理。
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, original);
+        fs::set_permissions(&hidden_fd, permissions).unwrap();
+
+        assert_eq!(scan.inode_pid, HashMap::from([(4242, 123)]));
+        assert_eq!(scan.denied, usize::from(unreadable));
+    }
+
+    fn counter(aggregator: &Aggregator, ifindex: u32) -> Option<CounterRow> {
+        aggregator
+            .counter_rows()
+            .into_iter()
+            .find(|row| row.ifindex == ifindex)
+    }
+
+    #[test]
+    fn counters_accumulate_per_interface_and_survive_idle_refreshes() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture_net(dir.path());
+        fixture_process(dir.path(), 123, "demo", 1000, 4242);
+        let base = Instant::now();
+        let mut aggregator = Aggregator::with_refresh(
+            dir.path().into(),
+            dir.path().join("net"),
+            base,
+            REFRESH_INTERVAL,
+        );
+
+        let rx = ethernet_tcp(50000, 8080, 10);
+        aggregator.ingest_on(&rx, 2, base);
+        aggregator.settle_counters(base + Duration::from_secs(1));
+        let tx = ethernet_tcp(8080, 50000, 20);
+        aggregator.ingest_on(&tx, 3, base + Duration::from_secs(1));
+        aggregator.settle_counters(base + Duration::from_secs(2));
+
+        let wifi = counter(&aggregator, 2).expect("packets on interface 2 are counted");
+        assert_eq!(wifi.pid, 123);
+        assert_eq!(wifi.uid, 1000);
+        assert_eq!(wifi.name, "demo");
+        assert_eq!(wifi.rx_total, rx.len() as u64);
+        assert_eq!(wifi.tx_total, 0);
+        let other = counter(&aggregator, 3).expect("packets on interface 3 are counted");
+        assert_eq!(other.rx_total, 0);
+        assert_eq!(other.tx_total, tx.len() as u64);
+
+        // 没有流量的轮次不能清空累计值；仍存活的进程继续保留。
+        aggregator.settle_counters(base + Duration::from_secs(3));
+        aggregator.refresh(base + Duration::from_secs(4));
+        assert_eq!(counter(&aggregator, 2).unwrap().rx_total, rx.len() as u64);
+        assert_eq!(counter(&aggregator, 3).unwrap().tx_total, tx.len() as u64);
+    }
+
+    #[test]
+    fn counter_reset_on_pid_reuse_and_removal_on_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture_net(dir.path());
+        fixture_process(dir.path(), 123, "demo", 1000, 4242);
+        let base = Instant::now();
+        let mut aggregator = Aggregator::with_refresh(
+            dir.path().into(),
+            dir.path().join("net"),
+            base,
+            REFRESH_INTERVAL,
+        );
+        let frame = ethernet_tcp(50000, 8080, 10);
+        aggregator.ingest_on(&frame, 2, base);
+        aggregator.settle_counters(base + Duration::from_secs(1));
+        assert_eq!(
+            counter(&aggregator, 2).unwrap().rx_total,
+            frame.len() as u64
+        );
+
+        // 同一 PID 换了启动时间：视为新进程，从 0 重新累计。
+        let stat = format!("123 (demo) S{} 777777 22 1{}", " 1".repeat(18), "");
+        fs::write(dir.path().join("123/stat"), stat).unwrap();
+        aggregator.ingest_on(&frame, 2, base + Duration::from_secs(2));
+        aggregator.settle_counters(base + Duration::from_secs(3));
+        let row = counter(&aggregator, 2).unwrap();
+        assert_eq!(row.start_time, 777777);
+        assert_eq!(row.rx_total, frame.len() as u64);
+
+        // 进程退出后不再出现在累计计数器里。
+        fs::remove_dir_all(dir.path().join("123")).unwrap();
+        aggregator.settle_counters(base + Duration::from_secs(4));
+        assert!(aggregator.counter_rows().is_empty());
+    }
+
+    #[test]
+    fn refresh_feeds_rates_and_counters_from_the_same_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture_net(dir.path());
+        fixture_process(dir.path(), 123, "demo", 1000, 4242);
+        let base = Instant::now();
+        let mut aggregator = Aggregator::with_refresh(
+            dir.path().into(),
+            dir.path().join("net"),
+            base,
+            REFRESH_INTERVAL,
+        );
+        let frame = ethernet_tcp(50000, 8080, 10);
+        aggregator.ingest_on(&frame, 2, base);
+        let samples = aggregator.refresh(base + Duration::from_secs(2));
+        assert_eq!(samples[0].sample.rx_bps, frame.len() as u64 / 2);
+        assert_eq!(
+            counter(&aggregator, 2).unwrap().rx_total,
+            frame.len() as u64
+        );
+    }
+
+    #[test]
+    fn loopback_indices_follow_sysfs_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, index, flags) in [("lo", 1, "0x9\n"), ("eth0", 2, "0x1003\n")] {
+            let nic = dir.path().join(name);
+            fs::create_dir_all(&nic).unwrap();
+            fs::write(nic.join("ifindex"), index.to_string()).unwrap();
+            fs::write(nic.join("flags"), flags).unwrap();
+        }
+        assert_eq!(loopback_indices(dir.path()), HashSet::from([1]));
+        assert!(loopback_indices(&dir.path().join("missing")).is_empty());
+    }
+
+    #[test]
+    fn process_exe_is_read_from_proc() {
+        let dir = tempfile::tempdir().unwrap();
+        fixture_process(dir.path(), 123, "demo", 1000, 4242);
+        assert_eq!(read_process_exe(dir.path(), 123), None);
+        symlink("/opt/demo/bin/demo", dir.path().join("123/exe")).unwrap();
+        assert_eq!(
+            read_process_exe(dir.path(), 123).as_deref(),
+            Some("/opt/demo/bin/demo")
         );
     }
 }

@@ -151,6 +151,9 @@ interface_whitelist = []       # 优先于默认路由
 [history]
 retention_days = 90
 timezone = ""                  # 空=系统本地；或 UTC / +08:00
+app_usage = false              # 按应用统计每日流量；需要特权 helper，默认关闭
+[app_names]                    # 应用显示名的手动别名：可执行文件名 = 显示名
+# wechat = "微信"
 [alerts]
 rules = []                     # 默认不启用，避免升级后突然打扰
 ```
@@ -200,7 +203,8 @@ helper 按调用者 UID 过滤，user daemon 只保留 Top 10。helper 缺失时
 按 2 秒周期刷新并只把能归属的帧计入对应 PID；无法归属的字节不分配给任何进程。
 `GetProcesses` 每次调用都会刷新聚合，并通过 `GetConnectionUnixUser` 获取调用者 UID：
 普通用户只能看到自己的进程，root 可取全部；身份无法确认时返回空数组。
-helper 需要 `CAP_NET_RAW`，对应单元为 `trafficviewd-afpacket.service`，
+helper 需要 `CAP_NET_RAW`（抓包）、`CAP_SYS_PTRACE` 与 `CAP_DAC_READ_SEARCH`（读取其他用户进程的 `/proc/<pid>/fd`），
+对应单元为 `trafficviewd-afpacket.service`，
 system bus 策略为 `packaging/dbus/com.trafficview.Ebpf1.conf`。
 `--backend ebpf` 在当前构建中固定返回 `available=false`；eBPF 内核程序、
 `trafficviewd-ebpf.service` 的实机加载与真实抓包尚未验收。
@@ -230,7 +234,7 @@ GPU 后端优先 NVML，失败回退 `nvidia-smi`；AMD 用 `gpu_busy_percent`�
 顶层键：`sample_interval_ms u`、`active_interface s`、`memory_include_cache b`、
 `interface_blacklist as`、`interface_whitelist as`、`network_smoothing s`
 （`none|moving_average_3|ema`）、`theme s`（`auto|light|dark`）、`history a{sv}`
-（`retention_days u, timezone s`）、`alerts a{sv}`（`rules av`，每项
+（`retention_days u, timezone s, app_usage b`）、`alerts a{sv}`（`rules av`，每项
 `enabled b, metric s, op s, threshold d, duration_s u, cooldown_s u,
 quiet_hours s, level s`）、`overlay a{sv}`（`visible b, position ai, opacity d,
 click_through b, always_on_top b, skin s, units s, items av`，每项
@@ -306,4 +310,41 @@ interfaces  av   [{stable s, name s, rx t, tx t}]，按名称升序
 返回 `InvalidArgs`，历史库不可用返回 `Failed("traffic history is unavailable")`，
 不得伪造 0 值。
 
+## 按应用统计（GetAppUsage）
+
+需要先开启 `history.app_usage`，并由系统服务 `trafficviewd-afpacket.service`
+提供特权 helper（`com.trafficview.Ebpf1` 的 `GetProcessCounters`）。
+
+| 名称 | 签名 | 语义 |
+|---|---|---|
+| `GetAppUsage` | `s -> a{sv}` | 某天各应用的上传/下载排行；参数为 `YYYY-MM-DD` |
+
+返回键固定为：
+
+```text
+date             s    回显
+status           s    ok | no_data | disabled | unavailable
+reason           s    非 ok 状态下的说明；正常时为空字符串
+apps             av   [{id s, name s, rx t, tx t}]，按上下行之和降序
+total_rx         t    当日全部网卡的下行总量
+total_tx         t    当日全部网卡的上行总量
+attributed_rx    t    已归到具体应用的下行流量
+attributed_tx    t    已归到具体应用的上行流量
+unattributed_rx  t    total_rx - attributed_rx，最小为 0
+unattributed_tx  t    total_tx - attributed_tx，最小为 0
+```
+
+- `apps[].id` 是应用标识（通常是可执行文件名），`name` 是显示名：手动别名 →
+  桌面快捷方式的本地化名称 → 进程名。
+- 各应用的数字是**下限**：两次轮询之间退出的进程、找不到对应 socket 的包、经代理或
+  VPN 的流量都不会算到对应应用上，因此必须同时展示 `unattributed_*`，不能让用户
+  以为各应用之和等于当日总量。
+- `disabled` 表示功能未开启；`unavailable` 表示 helper 没有运行或不应答，`reason`
+  说明原因；`no_data` 表示当天还没有任何应用流量。这三种状态下 `apps` 为空数组。
+- 日期格式非法返回 `InvalidArgs`，历史库不可用返回
+  `Failed("traffic history is unavailable")`，不伪造 0 值。
+- 累计数据保存在历史库 `app_day` 表（schema 版本 2），按 `history.retention_days`
+  清理，只存本机，不上传。
+
+命令行等价物：`trafficview history apps [YYYY-MM-DD] [--json]`。
 
