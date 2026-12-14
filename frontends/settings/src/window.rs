@@ -41,6 +41,8 @@ const OVERLAY_UNIT_VALUES: &[&str] = &["bytes", "bits"];
 const PROCESS_BACKEND_VALUES: &[&str] = &["off", "ebpf", "af_packet", "auto"];
 /// 应用排行逐个列出的最多应用数；其余合并为「其他应用」。
 const APP_RANKING_LIMIT: usize = 10;
+/// helper 未运行时提示的可复制启用命令（中英文一致，无需进 i18n 表）。
+const HELPER_ENABLE_COMMAND: &str = "sudo systemctl enable --now trafficviewd-afpacket.service";
 
 const WEEKDAY_KEYS: [&str; 7] = [
     "settings.history.weekday.mon",
@@ -742,8 +744,9 @@ impl AppState {
             }
             "unavailable" => {
                 // 只有 helper 没有运行时才提示安装与启用命令。
-                let subtitle = if view.reason.contains("service") || view.reason.contains("helper")
-                {
+                let helper_missing =
+                    view.reason.contains("service") || view.reason.contains("helper");
+                let subtitle = if helper_missing {
                     tr(self.lang, "settings.history.apps.helper_hint")
                 } else {
                     ""
@@ -758,6 +761,9 @@ impl AppState {
                     Some(HistoryIntent::RefreshApps(*self.history_anchor.borrow())),
                 );
                 self.history_apps_box.append(&row);
+                if helper_missing {
+                    self.history_apps_box.append(&self.apps_command_row());
+                }
             }
             "no_data" => {
                 let row =
@@ -798,6 +804,24 @@ impl AppState {
             });
             row.add_suffix(&button);
         }
+        row
+    }
+
+    /// 一行可用鼠标选中复制的命令，右侧「复制」按钮写入剪贴板。
+    fn apps_command_row(&self) -> adw::ActionRow {
+        let row = adw::ActionRow::new();
+        row.set_title(HELPER_ENABLE_COMMAND);
+        row.set_title_selectable(true);
+        row.add_css_class("monospace");
+
+        let button = gtk::Button::with_label(tr(self.lang, "settings.history.apps.copy"));
+        button.set_valign(gtk::Align::Center);
+        button.connect_clicked(|_| {
+            if let Some(display) = gtk::gdk::Display::default() {
+                display.clipboard().set_text(HELPER_ENABLE_COMMAND);
+            }
+        });
+        row.add_suffix(&button);
         row
     }
 
@@ -2229,7 +2253,8 @@ fn mini_bar(fraction: f64, light: bool) -> gtk::DrawingArea {
 #[cfg(test)]
 mod tests {
     use super::{
-        app_values_text, checked_total, interface_value, period_meta, share_of_total, value_or_dash,
+        app_values_text, checked_total, interface_value, period_meta, share_of_total,
+        value_or_dash, HELPER_ENABLE_COMMAND,
     };
     use crate::dbus::PeriodTotalView;
     use trafficview_core::i18n::Language;
@@ -2244,6 +2269,13 @@ mod tests {
     fn zero_traffic_renders_as_dash_instead_of_zero_bytes() {
         assert_eq!(value_or_dash(0), "—");
         assert_ne!(value_or_dash(1024), "—");
+    }
+
+    #[test]
+    fn helper_command_is_copyable_and_mentions_the_service() {
+        let command = "sudo systemctl enable --now trafficviewd-afpacket.service";
+        assert_eq!(command, HELPER_ENABLE_COMMAND);
+        assert!(command.contains("trafficviewd-afpacket.service"));
     }
 
     #[test]
