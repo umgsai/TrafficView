@@ -207,6 +207,7 @@ pub const ZH: &[(&str, &str)] = &[
     ("settings.history.apps.unavailable", "无法统计应用流量：{reason}"),
     ("settings.history.apps.helper_hint", "需要安装包含 trafficviewd-afpacket 服务的版本，并在终端执行下面的命令："),
     ("settings.history.apps.copy", "复制"),
+    ("settings.history.apps.copy_success", "复制成功"),
     ("settings.history.apps.no_data", "当天还没有可归属到应用的流量"),
     ("settings.history.apps.note", "各应用的数字是下限：经代理或 VPN 的流量、短暂运行的进程等无法归到具体应用，会计入「未能归属」。"),
     ("settings.history.apps.values", "↑ {upload}  ↓ {download}"),
@@ -398,6 +399,7 @@ pub const EN: &[(&str, &str)] = &[
     ("settings.history.apps.unavailable", "App usage is unavailable: {reason}"),
     ("settings.history.apps.helper_hint", "Install a package that ships trafficviewd-afpacket.service, then run this command in a terminal:"),
     ("settings.history.apps.copy", "Copy"),
+    ("settings.history.apps.copy_success", "Copied to clipboard"),
     ("settings.history.apps.no_data", "No traffic was attributed to any app on this day"),
     ("settings.history.apps.note", "Per-app figures are lower bounds: traffic through proxies or VPNs and short-lived processes cannot be attributed and is counted as unattributed."),
     ("settings.history.apps.values", "↑ {upload}  ↓ {download}"),
@@ -479,6 +481,18 @@ mod tests {
     }
 
     #[test]
+    fn copy_success_feedback_is_localized() {
+        assert_eq!(
+            tr(Language::Zh, "settings.history.apps.copy_success"),
+            "复制成功"
+        );
+        assert_eq!(
+            tr(Language::En, "settings.history.apps.copy_success"),
+            "Copied to clipboard"
+        );
+    }
+
+    #[test]
     fn zh_and_en_tables_have_identical_keys() {
         assert_eq!(ZH.len(), EN.len());
         for (index, (key, _)) in ZH.iter().enumerate() {
@@ -502,6 +516,6 @@ mod tests {
 
     #[test]
     fn translation_table_is_complete() {
-        assert_eq!(ZH.len(), 188, "文案表应包含全部 188 条 GUI 文本");
+        assert_eq!(ZH.len(), 189, "文案表应包含全部 189 条 GUI 文本");
     }
 }

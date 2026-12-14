@@ -816,9 +816,12 @@ impl AppState {
 
         let button = gtk::Button::with_label(tr(self.lang, "settings.history.apps.copy"));
         button.set_valign(gtk::Align::Center);
-        button.connect_clicked(|_| {
+        let toast_overlay = self.toast_overlay.clone();
+        let success = tr(self.lang, "settings.history.apps.copy_success");
+        button.connect_clicked(move |_| {
             if let Some(display) = gtk::gdk::Display::default() {
                 display.clipboard().set_text(HELPER_ENABLE_COMMAND);
+                toast_overlay.add_toast(adw::Toast::new(success));
             }
         });
         row.add_suffix(&button);
