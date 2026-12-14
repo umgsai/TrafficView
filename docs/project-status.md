@@ -1,6 +1,6 @@
 # TrafficView 项目状态
 
-> 最后更新：2026-12-13
+> 最后更新：2026-12-14
 > 当前里程碑：M0–M4 已完成（M2/M3 有少量真机项未覆盖），M5 进行中（Task 2 完成但性能预算未达标；Task 3 的 deb 部分完成，rpm/AppImage 未做）
 > 当前版本：1.7.0（历史页当日应用排行）
 
@@ -30,7 +30,7 @@ helper；数字为下限并单列未归属部分），设置界面「历史」�
 - 版本：根 workspace 与 `frontends/settings` 均为 `1.7.0`
 - 产物（执行 `./packaging/build-deb.sh` 后生成）：`dist/trafficview_1.7.0-1_amd64.deb`
   与 `dist/SHA256SUMS`
-- 构建结果：release 构建、deb 打包与校验通过；包版本为 `1.6.0-1`，架构为
+- 构建结果：release 构建、deb 打包与校验通过；包版本为 `1.7.0-1`，架构为
   `amd64`。最终包大小、依赖以 `dpkg-deb -I` 为准，SHA256 见 `dist/SHA256SUMS`。
 - 打包方式：`packaging/build-deb.sh` + `dpkg-deb`，不依赖 debhelper/cargo-deb；
   依赖由 `dpkg-shlibdeps` 从暂存区二进制推导
@@ -86,7 +86,7 @@ helper；数字为下限并单列未归属部分），设置界面「历史」�
   卸载清理命令
 - 1.1.1 相对 1.1.0：默认主题改 dark；设置界面新增「关于」页；CPU/GPU 温度默认
   内联显示；文档更正发行版支持范围
-- 发行说明：`docs/releases/1.6.0.md`（1.5.1 / 1.5.0 / 1.4.x / 1.3.x / 1.2.x / 1.1.x / 1.0.x 见 `docs/releases/`）
+- 发行说明：`docs/releases/1.7.0.md`（1.6.0 / 1.5.1 / 1.5.0 / 1.4.x / 1.3.x / 1.2.x / 1.1.x / 1.0.x 见 `docs/releases/`）
 
 启动链：登录时 `/etc/xdg/autostart/trafficview-session.desktop` 调用
 `/usr/libexec/trafficview-session`，依次确保 daemon 在跑、等待 `com.trafficview.Daemon1`
@@ -131,6 +131,19 @@ cargo build --manifest-path frontends/settings/Cargo.toml   # 设置界面（独
 
 设置界面查找顺序：与 `trafficview` 同目录 → `PATH`。本地调试需要软链：
 `ln -sf ../../frontends/settings/target/debug/trafficview-settings target/release/trafficview-settings`（`target/` 不入库，打包时两二进制同装 `/usr/bin`）。
+
+## 最近验收（2026-12-13，1.7.0）
+
+- 根 workspace 与设置界面独立 workspace 的格式检查、Clippy（`-D warnings`）
+  和测试通过（根 257 项、设置界面 53 项）；`./packaging/build-deb.sh` 产出
+  `trafficview_1.7.0-1_amd64.deb` 并完成 SHA256 校验。
+- D-Bus 集成测试在隔离会话中通过：日期非法参数、开关切换状态、计数器回退、
+  PID 复用、按网卡过滤、schema 1→2 升级与保留期清理均有覆盖。
+- 实机（Deepin 25 / amd64）安装验收中定位并修复了三处问题：开关打开后轮询任务
+  未重启、helper 缺少 `CAP_SYS_PTRACE`、以及缺少 `CAP_DAC_READ_SEARCH` 导致无法
+  读取其他用户进程的 `/proc/<pid>/fd`；相关修正均已包含在 1.7.0 包内。
+- 尚未实测：真实网卡上各应用之和与当日总量的偏差、AF_PACKET 高流量 CPU 开销、
+  Deepin 上微信/QQ 桌面名称的自动匹配。应用排行数据以实机最终显示为准。
 
 ## 最近验收（2026-12-03，1.5.1）
 
@@ -338,7 +351,8 @@ b2f1b7e chore(release): 发布 1.2.0
 - M2 计划复选框未勾：仍缺 KDE/Wayland、XFCE 长跑与 waybar 覆盖（GNOME/Wayland 已覆盖）。
 - M0–M2 三份计划的复选框仍为 0%，与代码实际交付不符，属记账欠账。
 - 悬浮窗在 VirtualBox 软件渲染下会留旧像素残影（X 未重绘，非程序缺陷）。
-- 包内未带 eBPF/AF_PACKET helper 与对应 system 单元；`backend=ebpf|af_packet` 恒降级。
+- eBPF 内核侧仍未收录，`backend=ebpf` 恒降级；AF_PACKET helper 自 1.7.0 起随包提供，
+  但默认不启用，需在设置界面按提示开启。
 
 ## 时序语义（长期约束）
 
