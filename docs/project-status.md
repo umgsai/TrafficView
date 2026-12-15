@@ -1,15 +1,16 @@
 # TrafficView 项目状态
 
-> 最后更新：2026-12-14
+> 最后更新：2026-12-15
 > 当前里程碑：M0–M4 已完成（M2/M3 有少量真机项未覆盖），M5 进行中（Task 2 完成但性能预算未达标；Task 3 的 deb 部分完成，rpm/AppImage 未做）
-> 当前版本：1.7.0（历史页当日应用排行）
+> 当前版本：1.7.1（设置界面启用命令可选中复制与成功提示）
 
 ## 一句话
 
 采集、D-Bus 守护进程、X11/Wayland 悬浮窗、托盘、GTK4 设置界面与历史/告警均已实现，
 并在 Cinnamon/X11、Ubuntu 26.04 LTS（GNOME 50.1 / Wayland）实机跑通；版本已统一到
-1.7.0，历史页可按天展示各应用的上传/下载排行（默认关闭，需启用随包提供的 AF_PACKET
-helper；数字为下限并单列未归属部分），设置界面「历史」页提供流量月历与今日/本周/本月汇总，月历使用日期背景水印、
+1.7.1，历史页可按天展示各应用的上传/下载排行（默认关闭，需启用随包提供的 AF_PACKET
+helper；数字为下限并单列未归属部分；helper 未运行时的启用命令可选中、可复制并提示
+复制成功），设置界面「历史」页提供流量月历与今日/本周/本月汇总，月历使用日期背景水印、
 浅色格背景与上下行分色条形，星期标题恢复默认正文字号并提高对比度；「关于」页可检查 GitHub Releases 是否有新版本（只检查
 与跳转），GUI 支持中英文，Debian 主包脚本与发行说明已就绪。剩余发布工程是 daemon
 稳态 CPU 0.400% 未达 0.3% 预算、rpm/AppImage，以及完整文档与提交。
@@ -24,6 +25,18 @@ helper；数字为下限并单列未归属部分），设置界面「历史」�
 | M3 历史/告警/网络 | 基本完成 | 两处真机项未验：网卡热插拔、重启/休眠/主题切换 |
 | M4 高级指标 | 完成 | GPU/eBPF 无硬件实测；`process-ebpf` 为空占位 feature，`backend=ebpf` 恒降级 |
 | M5 发布工程 | 进行中 | Task 2 完成（Step 4 未达标）；Task 3 完成 deb（rpm/AppImage 未做）；Task 4 完成 README/发行说明，专页文档未写；Task 1 未开始 |
+
+## 1.7.1 发布物
+
+- 版本：根 workspace 与 `frontends/settings` 均为 `1.7.1`
+- 产物（执行 `./packaging/build-deb.sh` 后生成）：`dist/trafficview_1.7.1-1_amd64.deb`
+  与 `dist/SHA256SUMS`
+- 构建结果：release 构建、deb 打包与校验通过；包版本为 `1.7.1-1`，架构为
+  `amd64`。最终包大小、依赖以 `dpkg-deb -I` 为准，SHA256 见 `dist/SHA256SUMS`。
+- 1.7.1 相对 1.7.0：设置界面 helper 未运行时的启用命令拆为独立一行，改为等宽
+  字体并支持鼠标选中，右侧新增「复制」按钮；复制后弹出「复制成功 / Copied to
+  clipboard」提示。仅设置界面与文案变化，守护进程、D-Bus 契约、配置格式与历史库
+  schema 不变。详见 `docs/releases/1.7.1.md`
 
 ## 1.7.0 发布物
 
@@ -86,7 +99,7 @@ helper；数字为下限并单列未归属部分），设置界面「历史」�
   卸载清理命令
 - 1.1.1 相对 1.1.0：默认主题改 dark；设置界面新增「关于」页；CPU/GPU 温度默认
   内联显示；文档更正发行版支持范围
-- 发行说明：`docs/releases/1.7.0.md`（1.6.0 / 1.5.1 / 1.5.0 / 1.4.x / 1.3.x / 1.2.x / 1.1.x / 1.0.x 见 `docs/releases/`）
+- 发行说明：`docs/releases/1.7.1.md`（1.7.0 / 1.6.0 / 1.5.1 / 1.5.0 / 1.4.x / 1.3.x / 1.2.x / 1.1.x / 1.0.x 见 `docs/releases/`）
 
 启动链：登录时 `/etc/xdg/autostart/trafficview-session.desktop` 调用
 `/usr/libexec/trafficview-session`，依次确保 daemon 在跑、等待 `com.trafficview.Daemon1`
@@ -131,6 +144,16 @@ cargo build --manifest-path frontends/settings/Cargo.toml   # 设置界面（独
 
 设置界面查找顺序：与 `trafficview` 同目录 → `PATH`。本地调试需要软链：
 `ln -sf ../../frontends/settings/target/debug/trafficview-settings target/release/trafficview-settings`（`target/` 不入库，打包时两二进制同装 `/usr/bin`）。
+
+## 最近验收（2026-12-15，1.7.1）
+
+- 用户实机验收：停止 `trafficviewd-afpacket.service` 后进入设置界面「流量历史」页，
+  启用命令可鼠标选中；点击「复制」后出现「复制成功」提示，剪贴板内容与命令一致；
+  恢复 helper 后按应用统计恢复正常。
+- 自动化：core i18n 7 项、设置界面 54 项测试通过，格式化与 Clippy（`-D warnings`）
+  通过；`./packaging/build-deb.sh` 产出 `trafficview_1.7.1-1_amd64.deb` 并完成
+  SHA256 校验。
+- 本版仅设置界面与文案变化，未改动守护进程、D-Bus 契约、配置格式与历史库 schema。
 
 ## 最近验收（2026-12-13，1.7.0）
 

@@ -3,9 +3,9 @@
 Linux 桌面实时流量与系统负载监控。核心是一个只读 `/proc`、`sysfs` 与 netlink 的守护进程，
 通过 D-Bus 对外提供数据；悬浮窗、托盘、命令行和设置界面都只订阅 D-Bus，不各自读系统文件。
 
-当前版本 **1.7.0**：历史页新增「当日应用排行」，按天列出各应用的上传、下载流量
-（默认关闭，需启用随包提供的特权 helper）；历史库自动升级，原有总量数据不受影响。
-详见 [1.7.0 发行说明](docs/releases/1.7.0.md)。
+当前版本 **1.7.1**：设置界面中「按应用统计」不可用时的启用命令支持鼠标选中与
+一键复制，复制成功后显示「复制成功」提示。
+详见 [1.7.1 发行说明](docs/releases/1.7.1.md)。
 
 ## 当前能力
 
@@ -83,7 +83,7 @@ t64 命名的 `libglib2.0-0t64`。其它发行版的实际状态：
 
 ```bash
 ./packaging/build-deb.sh
-sudo dpkg -i dist/trafficview_1.7.0-1_amd64.deb
+sudo dpkg -i dist/trafficview_1.7.1-1_amd64.deb
 ```
 
 `build-deb.sh` 依次执行 fmt、clippy、测试（含独立的设置界面 workspace）与 release 构建，
@@ -94,7 +94,7 @@ sudo dpkg -i dist/trafficview_1.7.0-1_amd64.deb
 需要「按应用统计」时由用户手动开启（见[按应用统计](#按应用统计)）。安装后 daemon、
 托盘与悬浮窗由 `/usr/libexec/trafficview-session` 在登录时启动（X11 与 Wayland 会话均会
 拉起悬浮窗）；也可以 `systemctl --user enable --now trafficviewd` 把 daemon 交给 systemd 托管。
-发行说明见 [docs/releases/1.7.0.md](docs/releases/1.7.0.md)。
+发行说明见 [docs/releases/1.7.1.md](docs/releases/1.7.1.md)。
 
 ### 卸载
 
@@ -145,7 +145,7 @@ cargo build --manifest-path frontends/settings/Cargo.toml
 ### 在 arm64 上构建
 
 `build-deb.sh` 用 `dpkg --print-architecture` 决定包架构，在 arm64 机器上直接构建即可，
-产物为 `dist/trafficview_1.7.0-1_arm64.deb`：
+产物为 `dist/trafficview_1.7.1-1_arm64.deb`：
 
 ```bash
 sudo apt install build-essential pkg-config dpkg-dev libgtk-4-dev libadwaita-1-dev

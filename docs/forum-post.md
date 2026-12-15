@@ -4,9 +4,9 @@
 
 ![悬浮窗与托盘](https://raw.githubusercontent.com/umgsai/TrafficView/master/docs/images/overlay.png)
 
-当前版本 **v1.7.0**，提供 amd64 的 deb 包。本次为历史页新增「当日应用排行」，按天
-列出各应用的上传、下载流量；功能默认关闭，数字是下限并单列未能归属的部分。
-详见 [1.7.0 发行说明](releases/1.7.0.md)。
+当前版本 **v1.7.1**，提供 amd64 的 deb 包。本次为设置界面改进「按应用统计」不可用
+时的启用命令提示：命令可鼠标选中、可一键复制，复制成功后给出提示。
+详见 [1.7.1 发行说明](releases/1.7.1.md)。
 
 ## 为什么又造一个轮子
 
@@ -19,7 +19,7 @@ Windows 下 TrafficMonitor 几乎是装机必备：桌面角落一行实时上�
 
 于是干脆自己写一个：常驻悬浮窗 + 托盘 + 历史统计 + 告警，同时把数据以 D-Bus 和多种格式开放给别的面板消费。
 
-## 现在能用的功能（v1.7.0）
+## 现在能用的功能（v1.7.1）
 
 ### 悬浮窗
 
@@ -133,7 +133,7 @@ CPU 这一项差一点点达标，5s 采样对照是 0.133%，说明单次采样
 Debian / Ubuntu / Deepin：
 
 ```bash
-sudo dpkg -i trafficview_1.7.0-1_amd64.deb
+sudo dpkg -i trafficview_1.7.1-1_amd64.deb
 ```
 
 安装后登录时由 `/usr/libexec/trafficview-session` 拉起 daemon、托盘和悬浮窗（X11 与 Wayland 都会拉起）；也可以交给 systemd：

@@ -1,3 +1,14 @@
+trafficview (1.7.1-1) unstable; urgency=medium
+
+  * 设置界面中 helper 未运行时显示的启用命令改为独立一行：等宽字体并支持
+    鼠标选中，右侧新增「复制」按钮，不再拼在提示副标题里。
+  * 点击「复制」后弹出「复制成功」提示（英文 Copied to clipboard），
+    确认命令已写入剪贴板。
+  * 仅设置界面与文案变化；守护进程、D-Bus 契约、配置格式与历史库 schema
+    均不变。
+
+ -- TrafficView Maintainers <maintainers@trafficview.invalid>  Tue, 15 Dec 2026 09:40:00 +0800
+
 trafficview (1.7.0-1) unstable; urgency=medium
 
   * 设置界面「历史」页新增「当日应用排行」：选中某天时列出各应用的上传、下载
